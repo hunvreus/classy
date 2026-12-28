@@ -51,6 +51,32 @@ fn wait(view: &Webview, condition: &str) -> Result<()> {
     )
 }
 
+fn wait_for_workspace(app: &AppHandle, controls: &Webview) -> Result<()> {
+    // The sidebar can mount before the webview tells the host it is ready.
+    wait(
+        controls,
+        "document.documentElement.hasAttribute('data-overlay') && !document.querySelector('[role=alertdialog], [role=dialog]')",
+    )?;
+    ensure!(app.state::<Controls>().active(), "Editor is not visible");
+    Ok(())
+}
+
+fn open_local(editor: &Webview) -> Result<()> {
+    editor.eval(
+        "window.localResult = null; void window.classyLocal().then(() => window.localResult = true, error => window.localResult = String(error))",
+    )?;
+    wait(
+        editor,
+        "window.localResult !== null && window.localResult !== undefined",
+    )?;
+    let result = evaluate(editor, "window.localResult")?;
+    ensure!(
+        matches!(result.as_str(), "true" | "1"),
+        "Open local files failed: {result}"
+    );
+    Ok(())
+}
+
 // Local Preferences keeps the editor mounted with its sidebar hidden.
 const USER_BUTTON: &str = "[...document.querySelectorAll('[data-sidebar=footer] [data-slot=avatar]')].find(avatar => avatar.offsetWidth > 0)?.closest('button')";
 
@@ -599,8 +625,7 @@ fn exercise(app: &AppHandle) -> Result<()> {
         "document.querySelector('input[type=email]:enabled') && document.querySelector('footer button')",
     )?;
     // Wait for the first handoff before requesting a second navigation.
-    wait(&controls, "!document.querySelector('[data-sign-in-form]')")?;
-    ensure!(app.state::<Controls>().active(), "Editor is not visible");
+    wait_for_workspace(app, &controls)?;
     view.eval("localStorage.setItem('classy:theme','dark');document.documentElement.classList.add('dark')")?;
     wait(
         &controls,
@@ -758,6 +783,7 @@ fn exercise(app: &AppHandle) -> Result<()> {
         &view,
         &format!("location.pathname !== '/login' && !!{servers}"),
     )?;
+    wait_for_workspace(app, &controls)?;
     let workspace = std::env::var("CLASSY_TEST_WORKSPACE")?;
     view.eval("void window.classyPendingWork(true).then(() => window.warnOnQuit = true)")?;
     wait(&view, "window.warnOnQuit")?;
@@ -782,7 +808,8 @@ fn exercise(app: &AppHandle) -> Result<()> {
         !app.state::<Controls>().has_pending_work(),
         "Finished work blocked exit"
     );
-    view.eval("void window.classyLocal()")?;
+    wait_for_workspace(app, &controls)?;
+    open_local(&view)?;
     wait(&controls, "document.body.innerText.includes('Dropped.md')")?;
     wait(
         &controls,
@@ -897,8 +924,9 @@ fn logout(app: &AppHandle) -> Result<()> {
         "document.documentElement.classList.contains('dark') && [...document.querySelectorAll('#danger button')].some(b=>b.textContent.trim()==='Sign out')",
     )?;
     if editor.url()?.host_str() == Some("localhost") {
-        editor.eval("void window.classyLocal()")?;
         let controls = app.get_webview("controls").context("Missing controls")?;
+        wait_for_workspace(app, &controls)?;
+        open_local(&editor)?;
         wait(
             &controls,
             "document.querySelector('[aria-label^=\"Manage servers, \"]')",

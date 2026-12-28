@@ -163,9 +163,11 @@ export async function verifyDesktopStartup(browser, origin, bundle) {
   })
 
   let failure = false
-  await page.route('**/api/navigation/auth-methods', route => failure
+  await page.route('**/api/navigation/start', route => failure
     ? route.fulfill({ status: 503, json: { error: 'Private server failure' } })
-    : route.fulfill({ json: { email: false, google: true, github: false, footer: 'By signing in, you agree to the terms of service and privacy policy.' } }))
+    : route.fulfill({ json: {
+        methods: { email: false, google: true, github: false, footer: 'By signing in, you agree to the terms of service and privacy policy.' },
+      } }))
   try {
     for (const [width, height, colorScheme] of [[1180, 760, 'dark'], [390, 400, 'light']]) {
       await page.setViewportSize({ width, height })
