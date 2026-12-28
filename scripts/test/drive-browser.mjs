@@ -517,7 +517,9 @@ async function checkEditor() {
     await checkBlock('---\nwriter: Bob\n---\nBody')
     await closeBlock()
     await startBlock('Body', 'bubble')
-    await page.keyboard.press('ControlOrMeta+Shift+f')
+    // Send the physical key. A literal lowercase letter forces Firefox to report
+    // an unshifted key, so CodeMirror runs Find or Undo before the shifted binding.
+    await page.keyboard.press('ControlOrMeta+Shift+KeyF')
     const noteInput = page.getByRole('textbox', { name: 'Footnote text' })
     await noteInput.fill('Explanation')
     await page.keyboard.press('Enter')
@@ -634,7 +636,7 @@ async function checkEditor() {
     await page.locator('[role=menu]').waitFor({state:'detached'})
     await press('ControlOrMeta+z')
     await checkBlock('---\none: 1\ntwo: 2\n---\nBody')
-    await press('ControlOrMeta+Shift+z')
+    await press('ControlOrMeta+Shift+KeyZ')
     await checkBlock('---\ntwo: 2\none: 1\n---\nBody')
     await closeBlock()
     await page.evaluate(() => { window.block = window.documentFixture('---\none: A\nstatus: Draft\nthree: C\nfour: D\n---\n' + 'Body\n'.repeat(60)) })
@@ -805,7 +807,7 @@ async function checkEditor() {
     await page.waitForFunction(() => document.activeElement.matches('.cm-content'))
     await press('ControlOrMeta+z')
     await checkBlock(headerText + '## Assumptions\nBody')
-    await press('ControlOrMeta+Shift+z')
+    await press('ControlOrMeta+Shift+KeyZ')
     await checkBlock(headerText.replace('Draft', 'Published') + '## Assumptions\nBody')
     await closeBlock()
     await startBlock(headerText + 'A long first line '.repeat(16))
@@ -829,7 +831,7 @@ async function checkEditor() {
       await checkBlock('**hello**')
       await press('ControlOrMeta+z')
       await checkBlock('hello')
-      await press('ControlOrMeta+Shift+z')
+      await press('ControlOrMeta+Shift+KeyZ')
       await checkBlock('**hello**')
       await closeBlock()
     }
@@ -1313,7 +1315,7 @@ async function checkEditor() {
       await checkBlock('- [ ] Read ' + result)
       await press('ControlOrMeta+z')
       await checkBlock('- [ ] Read ' + trigger)
-      await press('ControlOrMeta+Shift+z')
+      await press('ControlOrMeta+Shift+KeyZ')
       await checkBlock('- [ ] Read ' + result)
       await closeBlock()
     }

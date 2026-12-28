@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       scope: ${{ steps.check.outputs.scope }}
+      local_mac: ${{ steps.check.outputs.local_mac }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,10 +24,13 @@ jobs:
         id: check
         env:
           SCOPE: ${{ vars.CLASSY_RELEASE_SCOPE || 'full' }}
+          SIGNING: ${{ vars.CLASSY_MAC_SIGNING || 'actions' }}
         run: |
           test "$GITHUB_REF_TYPE" = tag
           python3 scripts/release/version.py "$GITHUB_REF_NAME" "$SCOPE"
           if [ "$SCOPE" = full ]; then node scripts/release/check-host.mjs; fi
+          case "$SIGNING" in local|actions) ;; *) echo "Invalid CLASSY_MAC_SIGNING"; exit 1 ;; esac
+          if [[ $SCOPE == full && $SIGNING == local ]]; then echo "local_mac=true" >> "$GITHUB_OUTPUT"; fi
           echo "scope=$SCOPE" >> "$GITHUB_OUTPUT"
   verify:
     needs: preflight
@@ -35,7 +39,7 @@ jobs:
       release_scope: ${{ needs.preflight.outputs.scope }}
   macos:
     needs: [preflight, verify]
-    if: needs.preflight.outputs.scope == 'full'
+    if: needs.preflight.outputs.scope == 'full' && needs.preflight.outputs.local_mac != 'true'
     environment: apple-signing
     runs-on: macos-latest
     strategy:
@@ -70,7 +74,7 @@ jobs:
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.verify.result == 'success' &&
       ((needs.preflight.outputs.scope == 'full' && needs.macos.result == 'success') ||
-      (needs.preflight.outputs.scope == 'core' && needs.macos.result == 'skipped'))
+      ((needs.preflight.outputs.scope == 'core' || needs.preflight.outputs.local_mac == 'true') && needs.macos.result == 'skipped'))
     environment: release
     runs-on: ubuntu-latest
     permissions:
@@ -83,17 +87,26 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: artifacts
-      - name: Check packages and create draft
+      - name: Verify packages and prepare draft
         env:
           GH_TOKEN: ${{ github.token }}
           SCOPE: ${{ needs.preflight.outputs.scope }}
+          LOCAL_MAC: ${{ needs.preflight.outputs.local_mac }}
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-          python3 scripts/release/assets.py "$SCOPE"
+          if [[ $LOCAL_MAC == true ]]; then
+            test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+            gh release download "$GITHUB_REF_NAME" --dir draft
+            python3 scripts/release/assets.py "$SCOPE" --draft draft
+          else
+            python3 scripts/release/assets.py "$SCOPE"
+          fi
           (cd assets && sha256sum -c SHA256SUMS)
           image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}"
           docker load -i artifacts/container.gz
           docker tag classy:verify "$image"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes assets/*
+          if [[ $LOCAL_MAC != true ]]; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes assets/*
+          fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$image"

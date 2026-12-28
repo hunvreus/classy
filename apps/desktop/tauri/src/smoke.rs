@@ -333,6 +333,15 @@ fn first_save(app: &AppHandle, controls: &Webview) -> Result<()> {
     Ok(())
 }
 
+fn save_and_wait(app: &AppHandle, view: &Webview) -> Result<()> {
+    // Save is also disabled while writing. The actions menu reopens once the file is idle.
+    bridge::local(app, "save");
+    wait(
+        view,
+        "[...document.querySelectorAll('header button:disabled')].some(b => b.textContent === 'Save') && document.querySelector('header [aria-label=\"Local file actions\"]:enabled')",
+    )
+}
+
 fn local_attachments(app: &AppHandle, view: &Webview, dir: &std::path::Path) -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let png = include_bytes!("../../../../public/assets/icon-192.png");
@@ -385,11 +394,7 @@ fn local_attachments(app: &AppHandle, view: &Webview, dir: &std::path::Path) -> 
         view,
         "[...document.querySelectorAll('header button:enabled')].some(b => b.textContent === 'Save')",
     )?;
-    bridge::local(app, "save");
-    wait(
-        view,
-        "[...document.querySelectorAll('header button:disabled')].some(b => b.textContent === 'Save')",
-    )?;
+    save_and_wait(app, view)?;
     let root = &app.state::<files::Directory>().0;
     let note = std::fs::read_to_string(root.join("Untitled.md"))?;
     let name = note
@@ -565,11 +570,7 @@ fn exercise(app: &AppHandle) -> Result<()> {
         &controls,
         &format!("!document.querySelector('[role=alertdialog]') && {save_enabled}"),
     )?;
-    bridge::local(app, "save");
-    wait(
-        &controls,
-        "[...document.querySelectorAll('header button:disabled')].some(b => b.textContent === 'Save') && document.querySelector('header [aria-label=\"Local file actions\"]:enabled')",
-    )?;
+    save_and_wait(app, &controls)?;
     ensure!(
         std::fs::read_to_string(dir.join("Dropped.md"))?.contains("unsaved"),
         "Save did not reach disk"

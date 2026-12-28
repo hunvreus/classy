@@ -91,6 +91,32 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual((self.output / "Classy-Drive-Windows-x86_64.zip").read_text(), "Classy Drive-Windows.zip")
         self.assertEqual((self.output / "Classy-Drive-macOS-arm64.zip").read_text(), f"Classy Drive-{assets.MAC}")
 
+    def test_local_draft_matches_tag_builds_and_signed_archive_hashes(self):
+        for name in assets.DESKTOP:
+            (self.source / name).write_text(name)
+        draft = self.source.parent / "draft"
+        assets.stage(self.source, draft, "full")
+
+        def check(label):
+            source = self.source.parent / (label + "-ci")
+            source.mkdir()
+            for file in self.source.iterdir():
+                if not file.name.endswith(assets.MAC):
+                    (source / file.name).write_bytes(file.read_bytes())
+            assets.verify_draft(source, self.source.parent / label, draft)
+
+        check("matching")
+        (self.source / "Classy Drive-Windows.zip").write_text("different build")
+        with self.assertRaisesRegex(ValueError, "Draft differs"):
+            check("mismatched")
+        (self.source / "Classy Drive-Windows.zip").write_text("Classy Drive-Windows.zip")
+        (draft / "Classy-Drive-macOS-arm64.zip").write_text("changed archive")
+        with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
+            check("changed")
+        (draft / "Classy-Drive-macOS-arm64.zip").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing signed archive"):
+            check("missing")
+
     def test_core_excludes_desktop_and_container(self):
         assets.stage(self.source, self.output, "core")
         self.assertEqual({f.name for f in self.output.iterdir()}, set(assets.CORE) | {"SHA256SUMS"})
