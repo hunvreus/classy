@@ -1,0 +1,36 @@
+---
+- name: Trust Classy server SSH host key
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    target_host: ""
+    target_port: 22
+    known_hosts_path: "{{ lookup('env', 'HOME') }}/.ssh/known_hosts"
+
+  tasks:
+    - name: Require target host
+      ansible.builtin.assert:
+        that:
+          - target_host | length > 0
+        fail_msg: target_host is required.
+
+    - name: Ensure SSH directory exists
+      ansible.builtin.file:
+        path: "{{ known_hosts_path | dirname }}"
+        state: directory
+        mode: "0700"
+
+    - name: Scan SSH host keys
+      ansible.builtin.command: "ssh-keyscan -H -p {{ target_port }} {{ target_host }}"
+      changed_when: false
+      register: ssh_keyscan
+
+    - name: Add SSH host keys to known_hosts
+      ansible.builtin.known_hosts:
+        path: "{{ known_hosts_path }}"
+        name: "{{ target_host }}"
+        key: "{{ item }}"
+        state: present
+      loop: "{{ ssh_keyscan.stdout_lines | reject('match', '^#') | list }}"

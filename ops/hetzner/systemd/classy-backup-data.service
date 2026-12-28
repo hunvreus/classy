@@ -1,0 +1,12 @@
+[Unit]
+Description=Classy data volume backup
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=classy
+SupplementaryGroups=docker
+WorkingDirectory=/opt/classy/current/ops/hetzner
+Environment=BACKUP_DIR=/opt/classy/backups
+ExecStart=/opt/classy/current/ops/hetzner/backup-data.sh

@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Connect the standalone Classy filesystem tools to a server."""
+import argparse
+import getpass
+import os
+from pathlib import Path
+import re
+import sys
+from urllib.parse import urlsplit
+import webbrowser
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--server', default=os.getenv('CLASSY_URL'), required=not os.getenv('CLASSY_URL'))
+    commands = parser.add_subparsers(dest='command', required=True)
+    for cmd, help_text in [
+        ('login', 'Save a Drive credential in the system keyring'),
+        ('logout', 'Remove the stored credential for this server'),
+        ('drive', 'Open an on-demand drive on Linux'),
+        ('sync', 'Reconcile a full local folder'),
+    ]:
+        sub = commands.add_parser(cmd, help=help_text)
+        if cmd in ['drive','sync']:
+            sub.add_argument('directory')
+        if cmd == 'drive':
+            sub.add_argument('--resolve', metavar='RECEIPT', help='Apply a reviewed conflict resolution')
+            sub.add_argument('--offline', action='store_true', help='Keep all files available offline')
+        if cmd == 'sync':
+            action = sub.add_mutually_exclusive_group()
+            action.add_argument('--watch', action='store_true', help='Keep syncing until interrupted')
+            action.add_argument('--publish', type=Path, metavar='FILE', help='Publish one new Markdown file inside the folder')
+            action.add_argument('--resolve', metavar='RECEIPT', help='Apply a reviewed conflict resolution')
+            action.add_argument('--restore', metavar='ID:REVISION', help='Restore a missing local note at this revision')
+    args = parser.parse_args()
+    try:
+        url = urlsplit(args.server)
+        if url.port == 0 or '\\' in args.server or any(c.isspace() or ord(c) < 32 for c in args.server):
+            parser.error('Invalid server address.')
+    except ValueError:
+        parser.error('Invalid server address.')
+    local = url.scheme == 'http' and url.hostname in ('localhost', '127.0.0.1')
+    if (not local and url.scheme != 'https') or not url.hostname or url.username is not None or url.path not in ('','/') or url.query or url.fragment:
+        parser.error('Use an HTTPS origin or a local development server.')
+    origin = url.scheme + '://' + url.netloc
+    name = 'CLASSY_SYNC_TOKEN'
+    secret = os.getenv(name)
+    if args.command in ('login', 'logout') or not secret:
+        try:
+            import keyring
+        except ImportError:
+            parser.error('Install Python keyring with an OS credential store or set ' + name + ' for headless use.')
+        store = keyring.get_keyring()
+        if not store.__class__.__module__.startswith(('keyring.backends.macOS', 'keyring.backends.SecretService', 'keyring.backends.kwallet')):
+            parser.error('Choose a system keyring backend or supply ' + name + ' through the environment.')
+        service = 'Classy ' + origin
+        if args.command == 'logout':
+            if store.get_password(service, name) is not None:
+                store.delete_password(service, name)
+            print('Removed local credential. Revoke access in Settings → Connections.')
+            return
+        if args.command == 'login':
+            page = origin + '/settings/connections'
+            print('Choose Synced devices → Add device at ' + page)
+            webbrowser.open(page)
+            if not sys.stdin.isatty():
+                parser.error('Login requires an interactive terminal.')
+            secret = getpass.getpass('Paste the credential here (hidden) ')
+            if not re.fullmatch('clsy_sync_[A-Za-z0-9_-]+', secret):
+                parser.error('Unexpected credential type.')
+            store.set_password(service, name, secret)
+            return
+        secret = store.get_password(service, name)
+    if not secret:
+        parser.error('Run classy login or set ' + name)
+    location = Path(__file__).resolve().parent
+    if location.name == 'Resources' and location.parent.name == 'Contents':
+        binary = location.parent / 'MacOS' / 'classy-sync'
+    elif (location / 'classy-sync').is_file():
+        binary = location / 'classy-sync'
+    else:
+        binary = location.parent / 'target' / 'release' / 'classy-sync'
+    if not binary.is_file():
+        parser.error('Build the standalone tools with cargo build --release --locked -p classy-sync')
+    env = {k:v for k,v in os.environ.items() if not k.startswith('CLASSY_')}
+    folder = Path(args.directory).absolute()
+    argv = [str(binary), str(folder)]
+    if args.resolve:
+        env['CLASSY_RESOLVE'] = args.resolve
+    env.update(CLASSY_TREE_URL=origin+'/api/sync', CLASSY_PUBLISH_ATTACHMENTS='1')
+    if args.command == 'drive':
+        if not sys.platform.startswith('linux'):
+            parser.error('Use the native Classy Drive client or sync --watch for a full local copy.')
+        Path(args.directory).mkdir(mode=0o700, exist_ok=True)
+        argv.append('--drive')
+        if args.offline:
+            argv.append('--offline')
+    elif args.watch:
+        argv.append('--watch')
+    elif args.publish:
+        selected = args.publish.absolute()
+        if not selected.is_file() or selected.is_symlink() or selected.suffix.lower() != '.md' or folder.resolve() not in selected.resolve().parents:
+            parser.error('Choose a Markdown file inside the sync folder.')
+        env['CLASSY_PUBLISH'] = str(selected)
+    elif args.restore:
+        env['CLASSY_RESTORE'] = args.restore
+    token = secret.encode()
+    if not token or len(token) > 510 or b'\n' in token or b'\r' in token:
+        parser.error('Invalid sync token')
+    reader, writer = os.pipe()
+    os.write(writer, token + b'\n')
+    os.close(writer)
+    if reader != 0:
+        os.dup2(reader, 0)
+        os.close(reader)
+    os.set_inheritable(0, True)
+    os.execve(binary, argv, env)
+
+
+if __name__ == '__main__':
+    main()

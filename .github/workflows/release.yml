@@ -1,0 +1,99 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: release-${{ github.ref }}
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      scope: ${{ steps.check.outputs.scope }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - name: Verify release scope, tag and app version
+        id: check
+        env:
+          SCOPE: ${{ vars.CLASSY_RELEASE_SCOPE || 'full' }}
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          python3 scripts/release/version.py "$GITHUB_REF_NAME" "$SCOPE"
+          if [ "$SCOPE" = full ]; then node scripts/release/check-host.mjs; fi
+          echo "scope=$SCOPE" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: preflight
+    uses: ./.github/workflows/verify.yml
+    with:
+      release_scope: ${{ needs.preflight.outputs.scope }}
+  macos:
+    needs: [preflight, verify]
+    if: needs.preflight.outputs.scope == 'full'
+    environment: apple-signing
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        product: [editor, drive]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: rustup default 1.100.1
+      - run: bash scripts/release/macos.sh
+        env:
+          CLASSY_PRODUCT: ${{ matrix.product }}
+          CLASSY_SIGN_IDENTITY: ${{ secrets.CLASSY_SIGN_IDENTITY }}
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          APP_PROFILE: ${{ secrets[format('{0}_APP_PROFILE', matrix.product)] }}
+          PROVIDER_PROFILE: ${{ secrets[format('{0}_PROVIDER_PROFILE', matrix.product)] }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.product }}
+          include-hidden-files: true
+          path: .output/*.zip
+          if-no-files-found: error
+  publish:
+    needs: [preflight, verify, macos]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' && needs.verify.result == 'success' &&
+      ((needs.preflight.outputs.scope == 'full' && needs.macos.result == 'success') ||
+      (needs.preflight.outputs.scope == 'core' && needs.macos.result == 'skipped'))
+    environment: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: artifacts
+      - name: Check packages and create draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCOPE: ${{ needs.preflight.outputs.scope }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          python3 scripts/release/assets.py "$SCOPE"
+          (cd assets && sha256sum -c SHA256SUMS)
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}"
+          docker load -i artifacts/container.gz
+          docker tag classy:verify "$image"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes assets/*
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"

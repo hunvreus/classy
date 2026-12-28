@@ -1,0 +1,78 @@
+.toaster[data-sonner-toaster] {
+  --border-radius: var(--radius-2xl);
+  width: min(24rem, calc(100vw - var(--offset-left) - var(--offset-right)));
+}
+
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
+  width: max-content;
+  max-width: 100%;
+  padding: 0.625rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.toaster[data-sonner-toaster] [data-sonner-toast][data-type="error"] :is([data-icon], [data-title], [data-description]) {
+  color: var(--destructive);
+}
+
+.toaster[data-sonner-toaster] [data-sonner-toast][data-x-position="right"] {
+  left: auto;
+}
+
+@media (max-width: 600px) {
+  .toaster[data-sonner-toaster][data-x-position="right"] {
+    left: auto;
+    right: var(--mobile-offset-right);
+    width: min(24rem, calc(100vw - var(--mobile-offset-left) - var(--mobile-offset-right)));
+  }
+}
+
+/* Keep the connection toast behind the server picker portaled to the body. */
+#root:has(> [data-desktop-sign-in]) {
+  isolation: isolate;
+}
+
+/* Center the form independently of the server button. Reserve the toast's
+   space even on a fast connection so the form stays put during startup. */
+[data-desktop-sign-in]::before {
+  content: "";
+}
+
+[data-desktop-sign-in]::before,
+[data-desktop-sign-in] > footer {
+  flex: 1 0 0px;
+}
+
+@media (width >= 50rem) {
+  [data-desktop-sign-in] > footer {
+    max-width: calc(100% - 28rem);
+  }
+}
+
+@media (width < 50rem) {
+  [data-desktop-sign-in] > footer {
+    min-height: 7rem;
+  }
+
+  #root:has(> [data-desktop-sign-in]) .toaster[data-y-position="bottom"] {
+    bottom: 3.5rem;
+  }
+
+  @media (height <= 31rem) {
+    [data-desktop-sign-in] [data-sign-in-form] {
+      gap: 0.5rem;
+      padding-block: 0.5rem;
+    }
+  }
+
+  @media (height < 28.5rem) {
+    [data-desktop-sign-in] [data-sign-in-form] {
+      gap: 0.25rem;
+      padding-block: 0.25rem;
+    }
+
+    [data-desktop-sign-in] [data-sign-in-form] > img {
+      width: 1.5rem;
+      height: 1.5rem;
+    }
+  }
+}

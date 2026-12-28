@@ -1,0 +1,26 @@
+{
+  "name": "classy",
+  "main": "src/product/app.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "../../.output/public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/notes/*", "/.well-known/*", "/llms.txt", "/llms-full.txt"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "DOCUMENTS", "class_name": "Document" },
+      { "name": "EVENTS", "class_name": "Topic" },
+      { "name": "EDITOR_ACCESS", "class_name": "EditorAccess" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Document", "Topic"] },
+    { "tag": "v2", "new_sqlite_classes": ["EditorAccess"] }
+  ],
+  "triggers": { "crons": ["* * * * *"] },
+  "d1_databases": [{ "binding": "DIRECTORY", "database_name": "classy-directory", "migrations_dir": "../../packages/server/db/migrations" }],
+  "r2_buckets": [{ "binding": "BYTES", "bucket_name": "classy-drive-bytes" }]
+}

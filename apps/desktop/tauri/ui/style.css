@@ -1,0 +1,9 @@
+@import "../../../web/src/styles.css";
+@source "./";
+@source "../../hosts/hosts.tsx";
+@source "../../../web/src/components";
+@source "../../../web/src/features";
+
+html[data-overlay], html[data-overlay] body {
+  background: transparent;
+}

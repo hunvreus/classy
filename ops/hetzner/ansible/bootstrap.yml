@@ -1,0 +1,257 @@
+---
+- name: Bootstrap Classy Hetzner host
+  hosts: all
+  remote_user: "{{ bootstrap_user | default('root') }}"
+  become: true
+
+  vars:
+    bootstrap_user: root
+    deploy_user: classy
+    swap_file_size_mb: 2048
+    tailscale_auth_key: "{{ lookup('env', 'TAILSCALE_AUTH_KEY') | default('', true) }}"
+    tailscale_hostname: "{{ lookup('env', 'TAILSCALE_HOSTNAME') | default(inventory_hostname, true) }}"
+    tailscale_tags: "{{ lookup('env', 'TAILSCALE_TAGS') | default('', true) }}"
+    tailscale_ssh: "{{ lookup('env', 'TAILSCALE_SSH') | default('true', true) }}"
+
+  handlers:
+    - name: Reload ssh
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded
+      failed_when: false
+
+    - name: Reload sshd
+      ansible.builtin.service:
+        name: sshd
+        state: reloaded
+      failed_when: false
+
+  tasks:
+    - name: Install base host packages
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - fail2ban
+          - rsync
+          - ufw
+          - unattended-upgrades
+        state: present
+        update_cache: true
+
+    - name: Create Docker apt keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Install Docker apt key
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+
+    - name: Read OS release
+      ansible.builtin.slurp:
+        src: /etc/os-release
+      register: os_release
+
+    - name: Set Ubuntu codename fact
+      ansible.builtin.set_fact:
+        ubuntu_codename: "{{ (os_release.content | b64decode).split('VERSION_CODENAME=')[1].split('\n')[0] }}"
+
+    - name: Configure Docker apt repository
+      ansible.builtin.apt_repository:
+        repo: "deb [arch={{ ansible_architecture | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ubuntu_codename }} stable"
+        filename: docker
+        state: present
+
+    - name: Install Docker Engine and Compose plugin
+      ansible.builtin.apt:
+        name:
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-ce
+          - docker-ce-cli
+          - docker-compose-plugin
+        state: present
+        update_cache: true
+
+    - name: Check swapfile
+      ansible.builtin.stat:
+        path: /swapfile
+      register: swapfile
+
+    - name: Create swapfile when no swap exists
+      ansible.builtin.command: "fallocate -l {{ swap_file_size_mb }}M /swapfile"
+      args:
+        creates: /swapfile
+      when: ansible_swaptotal_mb | int == 0
+
+    - name: Lock down swapfile permissions
+      ansible.builtin.file:
+        path: /swapfile
+        mode: "0600"
+      when: ansible_swaptotal_mb | int == 0 or swapfile.stat.exists
+
+    - name: Format swapfile when no swap exists
+      ansible.builtin.command: mkswap /swapfile
+      when: ansible_swaptotal_mb | int == 0
+
+    - name: Enable swapfile when no swap exists
+      ansible.builtin.command: swapon /swapfile
+      when: ansible_swaptotal_mb | int == 0
+
+    - name: Persist swapfile
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        line: /swapfile none swap sw 0 0
+        regexp: '^/swapfile\s+none\s+swap\s+'
+        state: present
+      when: ansible_swaptotal_mb | int == 0
+
+    - name: Create deploy user
+      ansible.builtin.user:
+        name: "{{ deploy_user }}"
+        groups: docker
+        append: true
+        create_home: true
+        shell: /bin/bash
+
+    - name: Create deploy user SSH directory
+      ansible.builtin.file:
+        path: "/home/{{ deploy_user }}/.ssh"
+        state: directory
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0700"
+
+    - name: Check root authorized keys
+      ansible.builtin.stat:
+        path: /root/.ssh/authorized_keys
+      register: root_authorized_keys
+
+    - name: Check deploy user authorized keys
+      ansible.builtin.stat:
+        path: "/home/{{ deploy_user }}/.ssh/authorized_keys"
+      register: deploy_authorized_keys
+
+    - name: Copy root authorized keys to deploy user on first bootstrap
+      ansible.builtin.copy:
+        remote_src: true
+        src: /root/.ssh/authorized_keys
+        dest: "/home/{{ deploy_user }}/.ssh/authorized_keys"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0600"
+      when:
+        - root_authorized_keys.stat.exists
+        - not deploy_authorized_keys.stat.exists or deploy_authorized_keys.stat.size == 0
+
+    - name: Install SSH hardening config
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/99-classy-hardening.conf
+        mode: "0644"
+        content: |
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PermitRootLogin prohibit-password
+          X11Forwarding no
+      notify:
+        - Reload ssh
+        - Reload sshd
+
+    - name: Validate SSH config
+      ansible.builtin.command: sshd -t
+      changed_when: false
+
+    - name: Set UFW default deny incoming
+      ansible.builtin.command: ufw default deny incoming
+      changed_when: false
+
+    - name: Set UFW default allow outgoing
+      ansible.builtin.command: ufw default allow outgoing
+      changed_when: false
+
+    - name: Allow SSH through UFW
+      ansible.builtin.command: ufw allow OpenSSH
+      changed_when: false
+
+    - name: Allow HTTP through UFW
+      ansible.builtin.command: ufw allow 80/tcp
+      changed_when: false
+
+    - name: Allow HTTPS through UFW
+      ansible.builtin.command: ufw allow 443/tcp
+      changed_when: false
+
+    - name: Allow Tailscale direct connections through UFW
+      ansible.builtin.command: ufw allow 41641/udp
+      changed_when: false
+      when: tailscale_auth_key | length > 0
+
+    - name: Allow tailnet traffic through UFW
+      ansible.builtin.command: ufw allow in on tailscale0
+      changed_when: false
+      when: tailscale_auth_key | length > 0
+
+    - name: Enable UFW
+      ansible.builtin.command: ufw --force enable
+      changed_when: false
+
+    - name: Check Tailscale installation
+      ansible.builtin.command: which tailscale
+      register: tailscale_command
+      changed_when: false
+      failed_when: false
+      when: tailscale_auth_key | length > 0
+
+    - name: Install Tailscale
+      ansible.builtin.shell: curl -fsSL https://tailscale.com/install.sh | sh
+      args:
+        executable: /bin/bash
+      when:
+        - tailscale_auth_key | length > 0
+        - tailscale_command.rc != 0
+
+    - name: Enable tailscaled
+      ansible.builtin.service:
+        name: tailscaled
+        enabled: true
+        state: started
+      when: tailscale_auth_key | length > 0
+
+    - name: Check Tailscale running state
+      ansible.builtin.shell: "tailscale status --json | grep -q '\"BackendState\": \"Running\"'"
+      args:
+        executable: /bin/bash
+      register: tailscale_running
+      changed_when: false
+      failed_when: false
+      when: tailscale_auth_key | length > 0
+
+    - name: Join tailnet
+      ansible.builtin.command:
+        argv: "{{ ['tailscale', 'up', '--auth-key=' + tailscale_auth_key, '--hostname=' + tailscale_hostname] + (['--advertise-tags=' + tailscale_tags] if tailscale_tags | length > 0 else []) + (['--ssh', '--accept-risk=lose-ssh'] if tailscale_ssh | bool else []) }}"
+      no_log: true
+      when:
+        - tailscale_auth_key | length > 0
+        - tailscale_running.rc != 0
+
+    - name: Enable required host services
+      ansible.builtin.service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - docker
+        - fail2ban
+        - unattended-upgrades
+
+    - name: Create app root
+      ansible.builtin.file:
+        path: /opt/classy
+        state: directory
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0755"

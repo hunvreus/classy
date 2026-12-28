@@ -1,0 +1,64 @@
+name: classy
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-file: "5"
+    max-size: 10m
+
+x-node-runtime: &node-runtime
+  init: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
+      CLASSY_DOMAIN: ${CLASSY_DOMAIN:?set CLASSY_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+
+  app:
+    <<: *node-runtime
+    image: ${CLASSY_IMAGE:-classy:local}
+    pull_policy: never
+    build:
+      context: ../..
+    restart: unless-stopped
+    logging: *default-logging
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      CLASSY_VOLUME: /app/.data
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    volumes:
+      - classy-data:/app/.data
+
+volumes:
+  caddy-config:
+  caddy-data:
+  classy-data:
+    name: ${CLASSY_DATA_VOLUME:-classy_classy-data}

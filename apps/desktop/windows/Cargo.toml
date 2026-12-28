@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "classy-drive"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+classy-fs = { path = "../../../crates/fs" }
+url = "2"
+anyhow = "1"
+serde = { version="1",features=["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+serde_json = "1"
+cloud-filter = "0.1.0"
+ctrlc = "3"
+keyring = {version="3",features=["windows-native"]}
+rpassword = "7"
+tempfile = "3"
+uuid = {version="1",features=["v4"]}
+windows-sys = {version="0.61",features=["Win32_Foundation","Win32_Storage_FileSystem"]}

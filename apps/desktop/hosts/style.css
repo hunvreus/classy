@@ -1,0 +1,21 @@
+@import "@fontsource-variable/inter";
+@import "tailwindcss" source(none);
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "../../web/src/styles/theme.css";
+@import "../../web/src/styles/toasts.css";
+@source "./{main,login,hosts}.tsx";
+@source "../../web/src/components/desktop-server.tsx";
+@source "../../web/src/components/ui/{alert,alert-dialog,button,empty,input,input-otp,field,radio-group,dialog,sonner}.tsx";
+@source "../../web/src/features/auth/{browser-sign-in,sign-in,sign-in-footer,otp-verification-form}.tsx";
+
+@layer base {
+  * { @apply border-border; }
+  html { color-scheme: light dark; }
+  body.login { @apply bg-sidebar; }
+  body { @apply bg-popover text-popover-foreground font-sans antialiased text-sm; }
+}
+[data-slot="dialog-content"] {
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}

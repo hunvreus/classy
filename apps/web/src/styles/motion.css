@@ -1,0 +1,67 @@
+@theme {
+  --animate-menu-in: menu-in 120ms ease-out;
+  --animate-menu-out: menu-out 100ms ease-in;
+  --animate-dialog-in: dialog-in 160ms ease-out;
+  --animate-dialog-out: dialog-out 120ms ease-in;
+  --animate-folder-in: folder-in 150ms ease-out;
+  --animate-folder-out: folder-out 150ms ease-out;
+  --animate-details-in: details-in 180ms ease-out;
+  --animate-details-out: details-out 180ms ease-out;
+}
+
+@keyframes menu-in {
+  from { opacity: 0; transform: scale(0.98); }
+}
+
+@keyframes menu-out {
+  to { opacity: 0; transform: scale(0.98); }
+}
+
+@keyframes dialog-in {
+  from { opacity: 0; transform: translateY(4px); }
+}
+
+@keyframes dialog-out {
+  to { opacity: 0; transform: translateY(4px); }
+}
+
+@keyframes folder-in {
+  from { height: 0; }
+  to { height: var(--radix-collapsible-content-height); }
+}
+
+@keyframes folder-out {
+  from { height: var(--radix-collapsible-content-height); }
+  to { height: 0; }
+}
+
+@keyframes details-in {
+  from { width: 0; }
+}
+
+@keyframes details-out {
+  to { width: 0; }
+}
+
+.copy-heading-link {
+  @apply motion-safe:transition-[opacity,color,background-color];
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot],
+  [data-slot]::before,
+  [data-slot]::after,
+  .cm-commentPopoverCard,
+  .cm-linkPreviewCard,
+  .cm-mediaPreviewCard,
+  .cm-previewLoadingLine,
+  .cm-linkPreviewIcon,
+  .cm-mediaPreviewIcon {
+    transition-duration: 0s;
+    animation: none;
+  }
+
+  [data-slot="button"]:active {
+    translate: none;
+  }
+}

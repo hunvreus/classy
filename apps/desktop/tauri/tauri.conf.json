@@ -1,0 +1,22 @@
+{
+  "productName": "Classy Editor",
+  "version": "0.1.10",
+  "identifier": "app.classy.desktop",
+  "build": { "frontendDist": "dist" },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": true,
+    "security": {
+      "capabilities": [{
+        "identifier": "local-controls",
+        "webviews": ["controls"],
+        "permissions": ["allow-controls", "allow-files", "allow-hosts", "allow-settings"]
+      }]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "copyright": "© 2026 Ronan Berder",
+    "icon": ["../macos/Classy.icns", "../../../public/assets/icon-512.png", "dist/classy.ico"]
+  }
+}

@@ -1,0 +1,69 @@
+import type * as Y from 'yjs'
+import { cacheOpenedNote, refreshMedia } from '@/lib/offline/cache'
+import { acknowledge, createJournal, type JournalFailure } from '@/lib/offline/journal'
+import { protectPendingWork } from '@/lib/pending-work'
+import type { Note } from '@/lib/workspace/types'
+import type { CollabSession } from './api'
+
+export function cacheSession(note: Note, session: CollabSession, userId: string, signal: AbortSignal, full: () => void) {
+  if (session.offline) return
+  void cacheOpenedNote(note, session, userId).catch(error => {
+    if (!signal.aborted && error instanceof DOMException && error.name === 'QuotaExceededError') full()
+  })
+}
+
+export type NoteChange = (text: string, source: 'local' | 'remote') => void
+
+// Local durability follows the document. Only server checks follow the socket.
+export function observeNote(doc: Y.Doc, note: Note, userId: string, signal: AbortSignal,
+  change: NoteChange, report: (problem: JournalFailure | null) => void) {
+  const text = doc.getText('content')
+  const journal = createJournal(userId, note.id, note.workspaceId, text.toString(), signal)
+  let release: (() => void) | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let online = false
+  let dirty = false
+
+  function schedule() {
+    clearTimeout(timer)
+    if (!online || !dirty) return
+    timer = setTimeout(() => {
+      dirty = false
+      void acknowledge(userId, note.id).catch(() => undefined)
+      void refreshMedia(userId, note, true).catch(() => undefined)
+    }, 1800)
+  }
+
+  function update(bytes: Uint8Array, _origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) {
+    const content = doc.share.get('content')
+    if (!content || !transaction.changed.has(content)) return
+    const value = text.toString()
+    const result = journal(value, transaction.local ? bytes : undefined)
+    if (result !== 'skipped') report(result === 'saved' ? null : result)
+    if (transaction.local) {
+      if (result === 'saved') {
+        release?.()
+        release = undefined
+      } else {
+        release ??= protectPendingWork('note')
+      }
+    }
+    dirty = true
+    schedule()
+    change(value, transaction.local ? 'local' : 'remote')
+  }
+
+  doc.on('update', update)
+  signal.addEventListener('abort', () => {
+    doc.off('update', update)
+    clearTimeout(timer)
+    release?.()
+  }, { once: true })
+  return {
+    pending: () => !!release,
+    connected(value: boolean) {
+      online = value
+      schedule()
+    },
+  }
+}

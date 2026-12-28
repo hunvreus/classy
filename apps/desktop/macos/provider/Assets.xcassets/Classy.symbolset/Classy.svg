@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="3300" height="2200" viewBox="0 0 3300 2200">
+  <g id="Notes"><text id="template-version">Template v.3.0</text></g>
+  <g id="Guides">
+    <line id="Baseline-S" x1="263" y1="696" x2="3050" y2="696" />
+    <line id="Capline-S" x1="263" y1="625" x2="3050" y2="625" />
+    <line id="Baseline-M" x1="263" y1="1126" x2="3050" y2="1126" />
+    <line id="Capline-M" x1="263" y1="1055" x2="3050" y2="1055" />
+    <line id="Baseline-L" x1="263" y1="1556" x2="3050" y2="1556" />
+    <line id="Capline-L" x1="263" y1="1485" x2="3050" y2="1485" />
+    <line id="left-margin-Regular-M" x1="1300" y1="1030" x2="1300" y2="1150"/>
+    <line id="right-margin-Regular-M" x1="1410" y1="1030" x2="1410" y2="1150"/>
+  </g>
+  <g id="Symbols">
+    <g id="Regular-M" transform="translate(1355 1126)">
+      <path d="M-40 -63 C-44 -63 -45 -61 -47 -58 C-50 -51 -52 -44 -52 -36 C-52 -27 -50 -19 -46 -12 C-44 -9 -43 -8 -39 -9 C-32 -10 -20 -17 -13 -23 Q-11 -25 -11 -27 V-43 Q-11 -46 -13 -48 C-21 -55 -36 -63 -40 -63 Z"/>
+      <path d="M-3 -47 H3 Q7 -47 7 -43 V-27 Q7 -23 3 -23 H-3 Q-7 -23 -7 -27 V-43 Q-7 -47 -3 -47 Z"/>
+      <path d="M40 -63 C44 -63 45 -61 47 -58 C50 -51 52 -44 52 -36 C52 -27 50 -19 46 -12 C44 -9 43 -8 39 -9 C32 -10 20 -17 13 -23 Q11 -25 11 -27 V-43 Q11 -46 13 -48 C21 -55 36 -63 40 -63 Z"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,11 @@
+[Unit]
+Description=Classy deployment status check
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=classy
+SupplementaryGroups=docker
+WorkingDirectory=/opt/classy/current/ops/hetzner
+ExecStart=/opt/classy/current/ops/hetzner/status.sh

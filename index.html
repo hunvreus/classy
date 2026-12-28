@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="preload" as="fetch" href="/api/navigation/start" crossorigin />
+    <link rel="describedby" type="text/plain" href="/llms.txt" />
+    <link rel="describedby" type="application/json" href="/.well-known/agent.json" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- Paint before the module graph, stylesheets and route loaders arrive. -->
+    <script>
+      (() => {
+        const root = document.documentElement
+        let theme
+        try { theme = localStorage.getItem('classy:theme') } catch {}
+        if (theme !== 'dark' && theme !== 'light') {
+          theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        }
+        root.classList.add(theme)
+        root.style.colorScheme = theme
+        if (location.pathname === '/login') root.dataset.login = ''
+      })()
+    </script>
+    <style>
+      html { background: var(--background, #fff); }
+      html.dark { background: var(--background, #18191b); }
+      html[data-login]:has(#root:empty) { background: var(--sidebar, #f4f4f5); }
+      html.dark[data-login]:has(#root:empty) { background: var(--sidebar, #1b1c1e); }
+      #root:not(:empty) + .startup { display: none; }
+      .startup {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        white-space: nowrap;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        color: #666a73;
+        font: 14px/20px system-ui, sans-serif;
+      }
+      html.dark .startup { color: #aaadb5; }
+      .startup::before {
+        content: '';
+        box-sizing: border-box;
+        width: 1rem;
+        height: 1rem;
+        border: 2px solid currentColor;
+        border-right-color: transparent;
+        border-radius: 50%;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .startup::before { animation: startup-spin 0.8s linear infinite; }
+        @keyframes startup-spin { to { transform: rotate(1turn); } }
+      }
+    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#171717" />
+    <title>Classy</title>
+    <meta property="og:title" content="Classy" />
+    <meta property="og:image" content="/assets/social-card.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Classy" />
+    <meta name="twitter:image" content="/assets/social-card.png" />
+    <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <div class="startup" role="status">Loading Classy…</div>
+    <script type="module" src="/apps/web/src/main.tsx"></script>
+  </body>
+</html>

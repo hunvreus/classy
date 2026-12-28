@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">Classy</title>
+  <defs>
+    <linearGradient id="blue" x2="0" y2="1">
+      <stop stop-color="#1cc9fe"/>
+      <stop offset=".62" stop-color="#03aafe"/>
+      <stop offset="1" stop-color="#03a5fe"/>
+    </linearGradient>
+    <linearGradient id="porcelain" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="290" y2="684">
+      <stop offset=".29" stop-color="#fff"/>
+      <stop offset=".85" stop-color="#cdeafc"/>
+      <stop offset="1" stop-color="#cfedfe"/>
+    </linearGradient>
+    <path id="wing" d="M207 290
+      C185 290 176 303 165 326
+      C141 375 129 429 129 487
+      C129 548 141 605 168 656
+      C180 679 193 688 220 682
+      C270 671 366 623 424 577
+      Q440 564 440 546 V433
+      Q440 412 423 399
+      C362 351 240 290 207 290Z"/>
+    <g id="bow">
+      <use xlink:href="#wing"/>
+      <rect x="456" y="398" width="112" height="180" rx="34"/>
+      <use xlink:href="#wing" transform="translate(1024 0) scale(-1 1)"/>
+    </g>
+    <linearGradient id="crease" x2="1" y2="0">
+      <stop stop-color="#90d4ff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#439fee"/>
+    </linearGradient>
+    <g id="detail">
+      <path fill="url(#crease)" opacity=".52" d="M440 453 Q300 378 216 378 Q353 411 440 480Z"/>
+      <path fill="url(#crease)" opacity=".60" d="M440 525 Q300 600 216 600 Q353 567 440 498Z"/>
+    </g>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#blue)"/>
+  <g transform="translate(512 512) scale(.8) translate(-512 -487)">
+    <use xlink:href="#bow" fill="url(#porcelain)"/>
+    <use xlink:href="#detail"/>
+    <use xlink:href="#detail" transform="translate(1024 0) scale(-1 1)"/>
+  </g>
+</svg>

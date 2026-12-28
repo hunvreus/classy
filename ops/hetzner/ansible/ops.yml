@@ -1,0 +1,22 @@
+---
+- name: Run Classy server operation
+  hosts: all
+  remote_user: "{{ deploy_user | default('classy') }}"
+
+  vars:
+    deploy_user: classy
+    deploy_path: /opt/classy/current
+    ops_command: ./status.sh
+
+  tasks:
+    - name: Run operation
+      ansible.builtin.command: "{{ ops_command }}"
+      args:
+        chdir: "{{ deploy_path }}/ops/hetzner"
+      register: operation
+      changed_when: false
+
+    - name: Show operation output
+      ansible.builtin.debug:
+        msg: "{{ operation.stdout_lines }}"
+      when: operation.stdout_lines | length > 0

@@ -1,0 +1,15 @@
+[Unit]
+Description=Classy Drive
+
+[Service]
+Type=simple
+UMask=0077
+LoadCredential=device:%h/.config/classy-drive/device
+ExecStart=%h/.local/libexec/classy-drive/drive.py run
+ExecStopPost=%h/.local/libexec/classy-drive/drive.py cleanup
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

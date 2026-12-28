@@ -1,0 +1,14 @@
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+@import "tailwindcss" source(none);
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@import "./styles/theme.css";
+@import "./styles/base.css";
+@import "./styles/toasts.css";
+@import "./styles/editor.css";
+@import "./styles/motion.css";
+
+/* Release archives and container builds have no Git metadata to exclude dependencies. */
+@source "./";

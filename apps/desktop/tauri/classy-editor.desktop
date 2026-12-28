@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Classy Editor
+Comment=Open your workspace or edit a local Markdown file
+Exec=classy-editor %U
+Icon=classy-editor
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/markdown;text/x-markdown;x-scheme-handler/app.classy.editor;
+StartupNotify=true

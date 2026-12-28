@@ -1,0 +1,7 @@
+{
+  "name": "@classy/contracts",
+  "private": true,
+  "type": "module",
+  "exports": { "./*": "./*.ts" },
+  "dependencies": { "diff": "^9.0.0", "yjs": "13.6.33", "zod": "^4.6.7" }
+}

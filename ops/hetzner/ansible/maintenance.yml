@@ -1,0 +1,82 @@
+---
+- name: Install Classy maintenance timers
+  hosts: all
+  remote_user: "{{ bootstrap_user | default('root') }}"
+  become: true
+
+  vars:
+    bootstrap_user: root
+    deploy_user: classy
+    deploy_path: /opt/classy/current
+    local_root: ../../..
+    backup_dir: /opt/classy/backups
+
+  tasks:
+    - name: Ensure backup directory exists
+      ansible.builtin.file:
+        path: "{{ backup_dir }}"
+        state: directory
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0755"
+
+    - name: Install maintenance systemd units
+      ansible.builtin.copy:
+        src: "{{ local_root }}/ops/hetzner/systemd/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+      loop:
+        - classy-backup-data.service
+        - classy-backup-data.timer
+        - classy-cleanup-docker.service
+        - classy-cleanup-docker.timer
+        - classy-status.service
+        - classy-status.timer
+        - classy-sync-backups.service
+        - classy-sync-backups.timer
+
+    - name: Set maintenance service app path
+      ansible.builtin.replace:
+        path: "/etc/systemd/system/{{ item }}"
+        regexp: /opt/classy/current
+        replace: "{{ deploy_path }}"
+      loop:
+        - classy-backup-data.service
+        - classy-cleanup-docker.service
+        - classy-status.service
+        - classy-sync-backups.service
+
+    - name: Set maintenance service user
+      ansible.builtin.replace:
+        path: "/etc/systemd/system/{{ item }}"
+        regexp: User=classy
+        replace: "User={{ deploy_user }}"
+      loop:
+        - classy-backup-data.service
+        - classy-cleanup-docker.service
+        - classy-status.service
+        - classy-sync-backups.service
+
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Enable maintenance timers
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - classy-status.timer
+        - classy-backup-data.timer
+        - classy-sync-backups.timer
+        - classy-cleanup-docker.timer
+
+    - name: Show maintenance timers
+      ansible.builtin.command: systemctl list-timers classy-* --no-pager
+      changed_when: false
+      register: classy_timers
+
+    - name: Print maintenance timers
+      ansible.builtin.debug:
+        var: classy_timers.stdout_lines

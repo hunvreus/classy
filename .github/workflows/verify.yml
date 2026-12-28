@@ -1,0 +1,180 @@
+name: Verify
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+    inputs:
+      release_scope:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t classy:verify .
+      - run: bash scripts/test/container.sh classy:verify
+      - if: github.ref_type == 'tag'
+        run: |
+          docker save classy:verify | gzip > container.gz
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          include-hidden-files: true
+          name: release-image
+          if-no-files-found: error
+          path: |
+            container.gz
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - run: rustup default 1.100.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm typecheck:worker
+      - run: node --test scripts/test/setup.mjs scripts/test/release-host.mjs
+      - run: python3 -B scripts/test/release-assets.py
+      - run: pnpm test:sqlite
+      - run: pnpm test:d1
+      - run: pnpm check:unused
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm build:worker
+      - run: node scripts/test/local.mjs
+      - run: pnpm exec playwright-core install --with-deps firefox
+      - run: python3 -B scripts/test/drive-linux.py
+      - run: pnpm test:drive
+      - run: pnpm test:agent
+      - run: pnpm test:local-files
+      - run: node scripts/test/deployment.mjs
+      - run: python3 scripts/test/cli.py
+      - run: bash scripts/dev/package-cli.sh
+      - if: github.ref_type != 'tag' || inputs.release_scope == 'full'
+        run: bash scripts/release/linux.sh
+      - run: npm pack ./apps/cli --pack-destination .output
+      - run: node scripts/test/accounts.mjs --node-only --packages-only
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          include-hidden-files: true
+          name: release-linux
+          if-no-files-found: error
+          path: |
+            .output/*.tar.gz
+            .output/*.tgz
+  linux-editor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: rustup default 1.100.1
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xauth desktop-file-utils
+      - run: pnpm build
+      - run: cargo test --locked --manifest-path apps/desktop/tauri/Cargo.toml
+      - run: xvfb-run -a dbus-run-session -- pnpm test:desktop
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: 1
+      - run: pnpm build:desktop
+      - run: |
+          desktop-file-validate apps/desktop/tauri/classy-editor.desktop
+          dpkg-deb --field .output/Classy-Editor-Linux-x86_64.deb Recommends | grep -w fuse3
+          sudo apt-get install -y ./.output/Classy-Editor-Linux-x86_64.deb
+          test -x /usr/bin/classy-editor && test -x /usr/lib/classy-editor/classy-sync
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' && inputs.release_scope == 'full'
+        with:
+          include-hidden-files: true
+          name: release-linux-editor
+          if-no-files-found: error
+          path: .output/*.deb
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: rustup default 1.100.1
+      - run: python3 scripts/test/cli.py
+      - run: pnpm build
+      - run: pnpm test:desktop
+      - run: bash scripts/test/desktop.sh --drive-only
+      - run: bash scripts/test/desktop-release.sh
+      - run: pnpm build:desktop
+      - run: CLASSY_PRODUCT=drive bash apps/desktop/macos/build.sh
+      - run: bash scripts/dev/package-cli.sh
+      - run: npm pack ./apps/cli --pack-destination .output
+      - run: node scripts/test/accounts.mjs --node-only --packages-only
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          include-hidden-files: true
+          name: release-unix
+          if-no-files-found: error
+          path: |
+            .output/*.tar.gz
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: rustup default 1.100.1
+      - run: pnpm build
+      - run: cargo test --locked --manifest-path apps/desktop/tauri/Cargo.toml
+      - run: pnpm test:desktop
+      - name: Build and verify the Editor installer
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis --yes }
+          $env:MAKENSIS = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          pnpm build:desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $setup = Start-Process .output/Classy-Editor-Windows-x86_64.exe -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode) { throw 'Editor install failed' }
+          $dir = "$env:LOCALAPPDATA\Programs\Classy Editor"
+          foreach ($file in 'classy-editor.exe', 'classy-sync.exe', 'classy-drive.exe') {
+            if (!(Test-Path (Join-Path $dir $file))) { throw "Missing $file" }
+          }
+          $handler = (Get-Item 'HKCU:\Software\Classes\app.classy.editor\shell\open\command').GetValue('')
+          if ($handler -ne ('"' + $dir + '\classy-editor.exe" "%1"')) { throw 'No sign-in handler' }
+          foreach ($extension in '.md', '.markdown', '.mdown') {
+            $keys = (Get-Item "HKCU:\Software\Classes\$extension\OpenWithProgids").GetValueNames()
+            if ($keys -notcontains 'Classy.Editor.Markdown') { throw "Missing Open With entry for $extension" }
+          }
+          $uninstall = Start-Process "$dir\uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($uninstall.ExitCode) { throw 'Editor uninstall failed' }
+      - run: cargo test --locked --release -p classy-fs -p classy-sync --lib
+      - run: cargo test --locked --manifest-path apps/desktop/windows/Cargo.toml
+      - run: ./apps/desktop/windows/build.ps1
+      - name: Verify packaged executable
+        run: |
+          Expand-Archive '.output/Classy Drive-Windows.zip' -DestinationPath .output/check
+          & '.output/check/classy-drive.exe' 2>&1 | Out-String | Set-Variable usage
+          if ($LASTEXITCODE -eq 0 -or $usage -notmatch 'Usage: classy-drive') { throw 'Drive startup failed' }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' && inputs.release_scope == 'full'
+        with:
+          include-hidden-files: true
+          name: release-windows
+          if-no-files-found: error
+          path: |
+            .output/*.zip
+            .output/*.exe

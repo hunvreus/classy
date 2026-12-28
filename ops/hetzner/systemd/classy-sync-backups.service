@@ -1,0 +1,12 @@
+[Unit]
+Description=Classy off-server backup sync
+Wants=network-online.target
+After=network-online.target classy-backup-data.service
+
+[Service]
+Type=oneshot
+User=classy
+SupplementaryGroups=docker
+WorkingDirectory=/opt/classy/current/ops/hetzner
+Environment=BACKUP_DIR=/opt/classy/backups
+ExecStart=/opt/classy/current/ops/hetzner/sync-backups.sh

@@ -1,0 +1,46 @@
+[package]
+name = "classy-desktop"
+version = "0.1.10"
+edition = "2024"
+build = "build.rs"
+
+[workspace]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+classy-fs = { path = "../../../crates/fs" }
+anyhow = "1"
+base64 = "0.22"
+dunce = "1"
+fs2 = "0.4"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+open = "5"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tauri = { version = "2", features = ["unstable"] }
+tempfile = "3"
+tokio = { version = "1", features = ["sync", "time"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow", "block2"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = "2"
+
+[features]
+smoke = []
+
+[profile.dev]
+debug = 0

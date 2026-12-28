@@ -1,0 +1,114 @@
+---
+- name: Deploy Classy checkout
+  hosts: all
+  remote_user: "{{ deploy_user | default('classy') }}"
+
+  vars:
+    deploy_user: classy
+    deploy_path: /opt/classy/current
+    local_root: ../../..
+    local_server_env: "{{ local_root }}/ops/hetzner/.env"
+    remote_deploy_command: ./deploy.sh
+    sync_server_env: "0"
+    ssh_opts: "{{ lookup('env', 'SSH_OPTS') }}"
+    run_production_proof: "0"
+
+  tasks:
+    - name: Ensure deploy path exists
+      ansible.builtin.file:
+        path: "{{ deploy_path }}"
+        state: directory
+        mode: "0755"
+
+    - name: Sync local checkout to server
+      ansible.builtin.shell: |
+        set -euo pipefail
+        rsync -az --delete \
+          --exclude '.git/' \
+          --exclude '.tmp/' \
+          --exclude '.turbo/' \
+          --exclude 'node_modules/' \
+          --exclude '.output/' \
+          --exclude '.env' \
+          --include '.env.example' \
+          --exclude '.env.*' \
+          --exclude '.data/' \
+          --exclude '.wrangler/' \
+          --exclude '.dev.vars*' \
+          --exclude 'target/' \
+          --exclude '*.sqlite*' \
+          --exclude '*.pem' \
+          --exclude '*.key' \
+          --exclude '*.p12' \
+          --exclude '*.provisionprofile' \
+          --exclude '*.tfvars' \
+          --exclude 'ops/hetzner/.deploy.lock' \
+          --exclude 'ops/hetzner/backups/' \
+          --exclude 'ops/**/.terraform/' \
+          --exclude 'ops/**/terraform.tfvars' \
+          --exclude 'ops/**/terraform.tfstate*' \
+          -e "ssh {{ ssh_opts }}" \
+          "{{ local_root }}/" "{{ deploy_user }}@{{ inventory_hostname }}:{{ deploy_path }}/"
+      args:
+        executable: /bin/bash
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
+    - name: Check remote runtime env
+      ansible.builtin.stat:
+        path: "{{ deploy_path }}/ops/hetzner/.env"
+      register: remote_env
+
+    - name: Check local runtime env
+      ansible.builtin.stat:
+        path: "{{ local_server_env }}"
+      delegate_to: localhost
+      become: false
+      register: local_env
+
+    - name: Upload local runtime env when needed
+      ansible.builtin.copy:
+        src: "{{ local_server_env }}"
+        dest: "{{ deploy_path }}/ops/hetzner/.env"
+        mode: "0600"
+      when: local_env.stat.exists and ((not remote_env.stat.exists) or sync_server_env in ["1", "true", "TRUE", "yes", "YES"])
+
+    - name: Preserve existing remote runtime env
+      ansible.builtin.debug:
+        msg: "Remote runtime env exists; preserving it. Set SYNC_SERVER_ENV=1 to overwrite."
+      when: remote_env.stat.exists and sync_server_env not in ["1", "true", "TRUE", "yes", "YES"]
+
+    - name: Generate starter runtime env when no local or remote env exists
+      ansible.builtin.shell: |
+        set -euo pipefail
+        cd "{{ deploy_path }}/ops/hetzner"
+        cp .env.example .env
+        ./generate-secrets.sh > .env.generated-secrets
+        chmod 600 .env .env.generated-secrets
+      args:
+        executable: /bin/bash
+        creates: "{{ deploy_path }}/ops/hetzner/.env"
+      when: (not remote_env.stat.exists) and (not local_env.stat.exists)
+
+    - name: Stop when only a generated starter env is available
+      ansible.builtin.fail:
+        msg: "Created a starter remote .env and .env.generated-secrets. Edit the remote env or create local ops/hetzner/.env, then rerun deploy."
+      when: (not remote_env.stat.exists) and (not local_env.stat.exists)
+
+    - name: Validate runtime env
+      ansible.builtin.command: ./check-env.sh .env
+      args:
+        chdir: "{{ deploy_path }}/ops/hetzner"
+      changed_when: false
+
+    - name: Run single-node deploy
+      ansible.builtin.command: "{{ remote_deploy_command }}"
+      args:
+        chdir: "{{ deploy_path }}/ops/hetzner"
+
+    - name: Run production proof
+      ansible.builtin.command: ./prove-production.sh
+      args:
+        chdir: "{{ deploy_path }}/ops/hetzner"
+      when: run_production_proof in ["1", "true", "TRUE", "yes", "YES"]

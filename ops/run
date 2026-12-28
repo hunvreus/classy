@@ -1,0 +1,317 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+HETZNER_DIR="$ROOT_DIR/ops/hetzner"
+ANSIBLE_DIR="$HETZNER_DIR/ansible"
+CLOUDFLARE_TF_DIR="$ROOT_DIR/ops/cloudflare/terraform"
+HETZNER_TF_DIR="$ROOT_DIR/ops/hetzner/terraform"
+LOCAL_ENV_FILE="$ROOT_DIR/ops/.env"
+
+load_local_env() {
+  [[ -f "$LOCAL_ENV_FILE" ]] || return 0
+
+  local env_names=(
+    CLASSY_HOST
+    DEPLOY_HOST
+    DEPLOY_USER
+    DEPLOY_PATH
+    BOOTSTRAP_USER
+    SSH_OPTS
+    SYNC_SERVER_ENV
+    HCLOUD_TOKEN
+    HETZNER_SERVER_NAME
+    HETZNER_LOCATION
+    HETZNER_SERVER_TYPE
+    HETZNER_IMAGE
+    HETZNER_SSH_KEY_NAMES
+    HETZNER_SSH_ALLOWED_IPS
+    TAILSCALE_AUTH_KEY
+    TAILSCALE_HOSTNAME
+    TAILSCALE_TAGS
+    TAILSCALE_SSH
+    CLOUDFLARE_API_TOKEN
+    CLOUDFLARE_ACCOUNT_ID
+    CLOUDFLARE_ZONE_ID
+    CLOUDFLARE_DNS_RECORD_NAME
+    CLOUDFLARE_ORIGIN_IPV4
+    CREATE_R2_BUCKETS
+    R2_BACKUPS_BUCKET_NAME
+    CLASSY_DOMAIN
+  )
+  local name
+  local existed_name
+  local value_name
+
+  for name in "${env_names[@]}"; do
+    existed_name="__CLASSY_ENV_EXISTED_${name}"
+    value_name="__CLASSY_ENV_VALUE_${name}"
+    if [[ ${!name+x} == x ]]; then
+      printf -v "$existed_name" '%s' "1"
+      printf -v "$value_name" '%s' "${!name}"
+    else
+      printf -v "$existed_name" '%s' "0"
+    fi
+  done
+
+  set -a
+  # shellcheck source=/dev/null
+  source "$LOCAL_ENV_FILE"
+  set +a
+
+  for name in "${env_names[@]}"; do
+    existed_name="__CLASSY_ENV_EXISTED_${name}"
+    value_name="__CLASSY_ENV_VALUE_${name}"
+    if [[ "${!existed_name}" == "1" ]]; then
+      printf -v "$name" '%s' "${!value_name}"
+      export "$name"
+    fi
+    unset "$existed_name" "$value_name"
+  done
+}
+
+load_local_env
+
+usage() {
+  cat <<'USAGE'
+Usage: ops/run <command> [args]
+
+Local checks:
+  verify                         Run local ops verification
+
+Remote Hetzner operations:
+  setup [host]                   Configure host and maintenance timers
+  deploy [host]                  Sync current checkout and deploy
+  status [host]                  Run remote status checks
+  proof [host]                   Run remote production proof
+  smoke [host]                   Run remote external smoke checks
+  backup-data [host]             Run remote data volume backup
+  sync-backups [host]            Run remote off-server backup sync
+
+Terraform helpers:
+  hetzner-plan                   Run terraform plan for Hetzner
+  hetzner-apply                  Run terraform apply for Hetzner
+  hetzner-destroy                Run terraform destroy for Hetzner
+  cloudflare-plan                Run terraform plan for Cloudflare
+  cloudflare-apply               Run terraform apply for Cloudflare
+  cloudflare-destroy             Run terraform destroy for Cloudflare
+
+Environment:
+  ops/run loads ops/.env when present. Shell environment values take precedence.
+  CLASSY_HOST or DEPLOY_HOST can provide the default host for remote commands.
+  DEPLOY_USER, DEPLOY_PATH, BOOTSTRAP_USER, SSH_OPTS,
+  SYNC_SERVER_ENV, HCLOUD_TOKEN, HETZNER_SERVER_NAME, CLOUDFLARE_API_TOKEN,
+  CLOUDFLARE_ZONE_ID, CLOUDFLARE_ACCOUNT_ID, and other lower-level script
+  variables are passed through.
+USAGE
+}
+
+require_host() {
+  local host="${1:-${CLASSY_HOST:-${DEPLOY_HOST:-}}}"
+  if [[ -z "$host" ]]; then
+    echo "Missing host argument. Pass a host or set CLASSY_HOST in ops/.env." >&2
+    usage >&2
+    exit 1
+  fi
+  printf '%s\n' "$host"
+}
+
+terraform_in() {
+  local dir="$1"
+  shift
+  terraform -chdir="$dir" "$@"
+}
+
+ansible_playbook() {
+  local host="$1"
+  local playbook="$2"
+  shift 2
+
+  if ! command -v ansible-playbook >/dev/null 2>&1; then
+    echo "ansible-playbook is required for remote ops. Install Ansible first." >&2
+    exit 1
+  fi
+
+  local args=(
+    ansible-playbook
+    -i "$host,"
+    -e "bootstrap_user=${BOOTSTRAP_USER:-root}"
+    -e "deploy_user=${DEPLOY_USER:-classy}"
+    -e "deploy_path=${DEPLOY_PATH:-/opt/classy/current}"
+    -e "local_root=$ROOT_DIR"
+    -e "local_server_env=$ROOT_DIR/ops/hetzner/.env"
+    -e "ansible_python_interpreter=/usr/bin/python3"
+  )
+
+  if [[ -n "${SSH_OPTS:-}" ]]; then
+    args+=("--ssh-common-args=${SSH_OPTS}")
+  fi
+
+  args+=("$ANSIBLE_DIR/$playbook" "$@")
+
+  LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 "${args[@]}"
+}
+
+trust_host() {
+  local host="$1"
+  if ! command -v ansible-playbook >/dev/null 2>&1; then
+    echo "ansible-playbook is required for remote ops. Install Ansible first." >&2
+    exit 1
+  fi
+
+  LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 ansible-playbook \
+    "$ANSIBLE_DIR/trust-host.yml" \
+    -e "target_host=$host"
+}
+
+remote_operation() {
+  local host="$1"
+  local command="$2"
+  ansible_playbook "$host" ops.yml -e "ops_command=$command"
+}
+
+require_env() {
+  local name="$1"
+  local message="$2"
+  if [[ -z "${!name:-}" ]]; then
+    echo "Missing $name. $message" >&2
+    exit 1
+  fi
+}
+
+normalize_bool() {
+  case "${1:-}" in
+    1 | true | TRUE | yes | YES | on | ON)
+      printf 'true\n'
+      ;;
+    0 | false | FALSE | no | NO | off | OFF | "")
+      printf 'false\n'
+      ;;
+    *)
+      echo "Invalid boolean value: $1" >&2
+      exit 1
+      ;;
+  esac
+}
+
+hetzner_terraform() {
+  require_env HCLOUD_TOKEN "Set it in ops/.env or the shell."
+  require_env HETZNER_SERVER_NAME "Set it in ops/.env."
+  require_env HETZNER_SSH_KEY_NAMES "Set it in ops/.env, for example '[\"classy-hetzner\"]'."
+  require_env HETZNER_SSH_ALLOWED_IPS "Set it in ops/.env, for example '[\"0.0.0.0/0\", \"::/0\"]'."
+
+  export TF_VAR_name="$HETZNER_SERVER_NAME"
+  export TF_VAR_location="${HETZNER_LOCATION:-hil}"
+  export TF_VAR_server_type="${HETZNER_SERVER_TYPE:-cpx31}"
+  export TF_VAR_image="${HETZNER_IMAGE:-ubuntu-24.04}"
+  export TF_VAR_ssh_key_names="$HETZNER_SSH_KEY_NAMES"
+  export TF_VAR_ssh_allowed_ips="$HETZNER_SSH_ALLOWED_IPS"
+
+  terraform_in "$HETZNER_TF_DIR" init >/dev/null
+  terraform_in "$HETZNER_TF_DIR" "$@"
+}
+
+cloudflare_terraform() {
+  require_env CLOUDFLARE_API_TOKEN "Set it in ops/.env or the shell."
+  require_env CLOUDFLARE_ZONE_ID "Set it in ops/.env."
+
+  local origin_ipv4="${CLOUDFLARE_ORIGIN_IPV4:-${CLASSY_HOST:-}}"
+  if [[ -z "$origin_ipv4" ]]; then
+    echo "Missing CLOUDFLARE_ORIGIN_IPV4 or CLASSY_HOST. Set the public Hetzner origin IPv4 in ops/.env." >&2
+    exit 1
+  fi
+
+  local dns_record_name="${CLOUDFLARE_DNS_RECORD_NAME:-${CLASSY_DOMAIN:-}}"
+  if [[ -z "$dns_record_name" ]]; then
+    echo "Missing CLASSY_DOMAIN. Set it in ops/.env." >&2
+    exit 1
+  fi
+
+  local create_r2
+  create_r2="$(normalize_bool "${CREATE_R2_BUCKETS:-true}")"
+  if [[ "$create_r2" == "true" ]]; then
+    require_env CLOUDFLARE_ACCOUNT_ID "Required because CREATE_R2_BUCKETS is true."
+  fi
+
+  export TF_VAR_cloudflare_zone_id="$CLOUDFLARE_ZONE_ID"
+  export TF_VAR_dns_record_name="$dns_record_name"
+  export TF_VAR_origin_ipv4="$origin_ipv4"
+  export TF_VAR_create_r2_buckets="$create_r2"
+  export TF_VAR_r2_backups_bucket_name="${R2_BACKUPS_BUCKET_NAME:-classy-backups}"
+
+  if [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
+    export TF_VAR_cloudflare_account_id="$CLOUDFLARE_ACCOUNT_ID"
+  else
+    unset TF_VAR_cloudflare_account_id
+  fi
+
+  terraform_in "$CLOUDFLARE_TF_DIR" init >/dev/null
+  terraform_in "$CLOUDFLARE_TF_DIR" "$@"
+}
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+  verify)
+    "$HETZNER_DIR/verify-local.sh"
+    ;;
+  setup)
+    host="$(require_host "${1:-}")"
+    trust_host "$host"
+    ansible_playbook "$host" bootstrap.yml
+    ansible_playbook "$host" maintenance.yml
+    ;;
+  deploy)
+    host="$(require_host "${1:-}")"
+    ansible_playbook "$host" deploy.yml \
+      -e "sync_server_env=${SYNC_SERVER_ENV:-0}" \
+      -e "run_production_proof=0"
+    ;;
+  status)
+    host="$(require_host "${1:-}")"
+    remote_operation "$host" ./status.sh
+    ;;
+  proof)
+    host="$(require_host "${1:-}")"
+    remote_operation "$host" ./prove-production.sh
+    ;;
+  smoke)
+    host="$(require_host "${1:-}")"
+    remote_operation "$host" ./smoke-external.sh
+    ;;
+  backup-data)
+    host="$(require_host "${1:-}")"
+    remote_operation "$host" ./backup-data.sh
+    ;;
+  sync-backups)
+    host="$(require_host "${1:-}")"
+    remote_operation "$host" ./sync-backups.sh
+    ;;
+  hetzner-plan)
+    hetzner_terraform plan
+    ;;
+  hetzner-apply)
+    hetzner_terraform apply
+    ;;
+  hetzner-destroy)
+    hetzner_terraform destroy
+    ;;
+  cloudflare-plan)
+    cloudflare_terraform plan
+    ;;
+  cloudflare-apply)
+    cloudflare_terraform apply
+    ;;
+  cloudflare-destroy)
+    cloudflare_terraform destroy
+    ;;
+  "" | help | -h | --help)
+    usage
+    ;;
+  *)
+    echo "Unknown command: $cmd" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

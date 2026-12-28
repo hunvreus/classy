@@ -1,0 +1,19 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$CLASSY_DOMAIN} {
+	encode zstd gzip
+	request_body {
+		max_size 120MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		Content-Security-Policy "frame-ancestors 'none'"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	reverse_proxy app:3000
+}

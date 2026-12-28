@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["apps/worker/src/product", "apps/web/src/**/*.d.ts"],
+  "exclude": ["node_modules", ".output"],
+  "compilerOptions": {
+    "types": ["vite/client", "@cloudflare/workers-types"],
+    "paths": {
+      "@/db": ["./apps/worker/src/product/database.ts"],
+      "@/db/events": ["./apps/worker/src/product/events.ts"],
+      "@/db/*": ["./packages/server/db/*"],
+      "@/server/storage/object-store": ["./apps/worker/src/product/storage.ts"],
+      "@/server/email/service": ["./apps/worker/src/product/email.ts"],
+      "@/server/*": ["./packages/server/src/*"],
+      "@/lib/auth": ["./packages/server/auth.ts"],
+      "@/*": ["./apps/web/src/*"]
+    }
+  }
+}
