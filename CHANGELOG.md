@@ -4,13 +4,23 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-29
+
+### Changed
+
+- Sign-in, onboarding and public notes load less JavaScript. New accounts go directly to onboarding and keep their original destination.
+- Start editing while the workspace switcher and large sidebars finish loading. The formatting toolbar, properties table and pickers load on demand.
+- The agent CLI download (`classy-cli-0.1.1.tgz`) shows how to use a reviewed base token when editing. Install the downloaded archive with `npm install --global ./classy-cli-0.1.1.tgz`.
+- Full releases reuse the packages verified on the main branch. The macOS apps are signed and notarized before publication.
+
+## [0.1.10] - 2026-12-29
+
 **Before upgrading**, back up your data and [check the migration history](docs/development/migrations.md). Pre-release databases with a different history need a separate conversion. New installations start with a single `0000_initial.sql` migration. Restore the matching data and application version together if you need to roll back.
 
 **For integrations**, replace retired team credentials with personal keys in **Settings → Connections**. API keys and MCP connections require a user owner. The [agent identity endpoint](docs/api/agent.md#get-apiagentme) no longer returns `kind`.
 
 ### Added
 
-- Install the agent CLI from npm with `npm install --global classy-cli`. Run `classy-agent help` to see the commands.
 - Write Markdown together in real time. See other editors’ cursors, attach comments to text, mention teammates and review activity and version history.
 - Switch between **Visual** and **Markdown**. Use slash commands, keyboard shortcuts and the formatting toolbar for tables, images, files, checklists, footnotes, callouts and math.
 - Edit YAML properties above a note. Reorder fields, choose dates and browse workspace files. Preview complex values and edit them in Markdown.

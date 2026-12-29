@@ -11,7 +11,7 @@ npm install --global classy-cli
 classy-agent help
 ```
 
-For development, run `npm install --global ./apps/cli` from the repository root instead.
+For the version bundled with a [Classy release](https://github.com/hunvreus/classy/releases), download its `classy-cli-*.tgz` file. Run `npm install --global ./classy-cli-0.1.1.tgz` from the download directory, using the downloaded filename. For development, run `npm install --global ./apps/cli` from the repository root.
 
 ## Read a note
 

@@ -33,6 +33,7 @@ try {
   ], { cwd: prefix })
   const help = execFileSync(join(prefix, 'bin/classy-agent'), ['help'], { cwd: prefix, encoding: 'utf8' })
   assert.match(help, /Classy agent CLI/)
+  assert.match(help, /classy-agent edit .* --base-token "\$REVIEWED_TOKEN"/)
   console.log(pack.filename, pack.integrity)
 } finally {
   rmSync(prefix, { recursive: true, force: true })
