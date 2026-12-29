@@ -12,6 +12,8 @@ import { markPerf, timePerf } from '@/lib/perf'
 import { readRouteSession, writeRouteSession } from '@/lib/route-guard-cache'
 
 export const Route = createFileRoute('/_protected')({
+  // Public notes render here without loading the signed-in workspace.
+  codeSplitGroupings: [],
   beforeLoad: async ({ location, context }) => {
     const cachedSession = readRouteSession<RouteSession>()
     if (cachedSession) {

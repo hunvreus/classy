@@ -19,11 +19,14 @@ export function workspaceQueries(client: QueryClient, workspaceId: string) {
         return timePerf('workspace.shell.entries-query', { workspaceId }, () => loadWorkspaceEntries(workspaceId))
       },
     }),
-    workspaces: queryOptions({
-      queryKey: queryKeys.workspaces(),
-      queryFn: () => timePerf('workspace.shell.workspaces-query', { workspaceId }, listWorkspaces),
-    }),
   }
+}
+
+export function workspaceListQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: queryKeys.workspaces(),
+    queryFn: () => timePerf('workspace.shell.workspaces-query', { workspaceId }, listWorkspaces),
+  })
 }
 
 export function noteQuery(workspaceId: string, noteId: string) {
@@ -38,7 +41,8 @@ export function noteQuery(workspaceId: string, noteId: string) {
 // The mounted queries still own refreshes, errors and optimistic updates.
 export function prefetchNoteRoute(client: QueryClient, workspaceId: string, noteId: string, userId: string) {
   if (isOptimisticNoteId(noteId) || client.isMutating({ mutationKey: queryKeys.workspaceEntries(workspaceId) })) return
-  const { metadata, entries, workspaces } = workspaceQueries(client, workspaceId)
+  const { metadata, entries } = workspaceQueries(client, workspaceId)
+  const workspaces = workspaceListQuery(workspaceId)
   if (!client.getQueryState(metadata.queryKey)) void client.prefetchQuery(metadata)
   if (!client.getQueryState(entries.queryKey)) void client.prefetchQuery(entries)
   if (!client.getQueryState(workspaces.queryKey)) void client.prefetchQuery(workspaces)

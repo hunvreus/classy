@@ -1,8 +1,24 @@
 import { closeHoverTooltips, hasHoverTooltips } from '@codemirror/view'
 import { useEffect } from 'react'
+import { toast } from 'sonner'
 import type { InlineRequest } from '@/lib/editor/inline-actions'
-import { CodeLanguagePicker } from './code-language-picker'
-import { FilePicker, type FilePickerOptions } from './file-picker'
+import type { FilePickerOptions } from './file-picker'
+import { lazyTool } from './lazy-tool'
+
+const CodeLanguagePicker = lazyTool(() => import('./code-language-picker').then(m => m.CodeLanguagePicker), PickerUnavailable, dismiss)
+const FilePicker = lazyTool(() => import('./file-picker').then(m => m.FilePicker), PickerUnavailable, dismiss)
+
+function dismiss({ close }: { close: () => void }) {
+  close()
+}
+
+function PickerUnavailable({ close }: { close: () => void }) {
+  useEffect(() => {
+    close()
+    toast.error('Couldn’t load the picker. Reload after your changes sync.')
+  }, [close])
+  return null
+}
 
 export function InlineTools({
   request,

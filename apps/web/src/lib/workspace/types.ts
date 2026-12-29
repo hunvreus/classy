@@ -108,7 +108,7 @@ type NoteVersionAttribution = {
   }>
 }
 
-type WorkspaceViewData = {
+export type WorkspaceData = {
   workspace: {
     id: string
     createdByUserId: string
@@ -139,7 +139,7 @@ type WorkspaceViewData = {
   notes: Array<NoteMetadata>
 }
 
-export type WorkspaceMetadata = Omit<WorkspaceViewData, 'folders' | 'files' | 'notes'>
+export type WorkspaceMetadata = Omit<WorkspaceData, 'folders' | 'files' | 'notes'>
 
 export type WorkspaceSummary = {
   id: string
@@ -152,10 +152,6 @@ export type WorkspaceSummary = {
   default: boolean
   createdAt: string
   updatedAt: string
-}
-
-export type WorkspaceData = WorkspaceViewData & {
-  workspaces: Array<WorkspaceSummary>
 }
 
 export type EntryTarget =

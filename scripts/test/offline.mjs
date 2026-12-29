@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { firefox } from 'playwright-core'
 
-export async function signedInPage(browser, origin, cookie) {
-  const context = await browser.newContext({ baseURL: origin })
+export async function signedInPage(browser, origin, cookie, options = {}) {
+  const context = await browser.newContext({ ...options, baseURL: origin })
   const page = await context.newPage()
   await context.addCookies(cookie.split('; ').map(pair => {
     const index = pair.indexOf('=')

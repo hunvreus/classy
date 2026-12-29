@@ -107,11 +107,11 @@ const TreeRows = memo(function TreeRows(ctx: TreeRowsProps) {
   const { model, treeId, getTree, sort, path, entryLimit } = ctx;
   const parent = path?.at(-1) ?? null;
   const nested = parent !== null;
-  const entries = useMemo(() => {
+  const sorted = useMemo(() => {
     const items = !nested && treeId === "favorites" ? model.favorites : model.children.get(parent) ?? [];
-    const sorted = sortTreeEntries(items, model, sort);
-    return entryLimit === undefined ? sorted : sorted.slice(0, entryLimit);
-  }, [model, parent, nested, sort, treeId, entryLimit]);
+    return sortTreeEntries(items, model, sort);
+  }, [model, parent, nested, sort, treeId]);
+  const entries = entryLimit === undefined ? sorted : sorted.slice(0, entryLimit);
 
   return entries.map(({ id, type }) => {
     if (type === "folder") {
@@ -167,7 +167,7 @@ function FolderNode({ ctx, folder, nested }: { ctx: TreeRowsProps; folder: Folde
         {children?.length ? (
           <CollapsibleContent className="mt-0.5 overflow-clip data-open:animate-folder-in data-closed:animate-folder-out">
             <SidebarMenuSub>
-              <TreeRows {...ctx} entryLimit={undefined} path={[...ctx.path ?? [], folder.id]} />
+              <TreeRows {...ctx} entryLimit={ctx.treeId === "workspace" ? ctx.entryLimit : undefined} path={[...ctx.path ?? [], folder.id]} />
             </SidebarMenuSub>
           </CollapsibleContent>
         ) : null}

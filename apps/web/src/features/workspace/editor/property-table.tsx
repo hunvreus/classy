@@ -12,7 +12,6 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'r
 import { ArrowDown, ArrowUp, ChevronDown, Ellipsis, Grip, Plus, Trash2 } from '@/components/icons'
 import type { PropertyEdit, PropertyRow, PropertySession } from '@/lib/editor/property-session'
 import type { PropertyType } from '@/lib/editor/property-values'
-import { renderWidget } from './widget-root'
 
 export type PropertyTableData = Pick<PropertySession, 'header' | 'rows' | 'edits' | 'draft'> & {
   document?: string
@@ -22,11 +21,7 @@ export type PropertyTableData = Pick<PropertySession, 'header' | 'rows' | 'edits
   controls: boolean
 }
 
-export function mountProperties(host: HTMLElement, view: EditorView, data: PropertyTableData) {
-  renderWidget(host, <PropertyTable key={data.document} host={host} view={view} data={data} />)
-}
-
-function PropertyTable({ host, view, data }: { host: HTMLElement; view: EditorView; data: PropertyTableData }) {
+export function PropertyTable({ host, view, data }: { host: HTMLElement; view: EditorView; data: PropertyTableData }) {
   const { rows, edits, header, editable, controls, draft } = data
   const actions = useMemo(() => propertyActions(view, host, header, draft?.request), [view, host, header, draft?.request])
   const [hints, setHints] = useState(() => loadHints(data.document))

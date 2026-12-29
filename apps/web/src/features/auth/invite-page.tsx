@@ -17,7 +17,7 @@ import {
 } from '@/components/ui/empty'
 import { ErrorPage } from '@/features/app/error-page'
 import { fetchJson, getHttpErrorDisplay, HttpError } from '@/lib/http'
-import { signOut } from '@/lib/auth/client'
+import { signOut } from '@/lib/auth/session'
 
 type InviteState =
   | { status: 'loading' }

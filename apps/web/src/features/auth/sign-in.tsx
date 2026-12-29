@@ -71,6 +71,11 @@ type SignInProps = {
   openFooterLink?: (url: string) => void
 }
 
+// Warm the client on intent. Submission handles a failed download.
+function prepareSignIn() {
+  void import('@/lib/auth/client').catch(() => {})
+}
+
 const providers = [
   { id: 'google', title: 'Google', Icon: GoogleIcon, action: 'onGoogleSignIn' },
   { id: 'github', title: 'GitHub', Icon: GitHubIcon, action: 'onGitHubSignIn' },
@@ -95,6 +100,7 @@ function SignInOptions({ form, isDesktop }: { form?: SignInProps; isDesktop: boo
             aria-label="Email address"
             className="bg-background"
             disabled={emailDisabled}
+            onFocus={prepareSignIn}
             onChange={event => form?.onEmailChange(event.target.value)}
             placeholder="me@example.com"
             type="email"
@@ -111,7 +117,7 @@ function SignInOptions({ form, isDesktop }: { form?: SignInProps; isDesktop: boo
         <div className="flex flex-col gap-3">
           {social.map(({ id, title, Icon, action }) => (
             <Button key={id} className="justify-center gap-3" disabled={form?.busy || !methods?.[id]}
-              onClick={form?.[action]} type="button" variant="outline">
+              onFocus={prepareSignIn} onPointerEnter={prepareSignIn} onClick={form?.[action]} type="button" variant="outline">
               <Icon />
               <span>Sign in with {title}</span>
               {form?.pending === id && <LoaderCircle data-icon="inline-end" className="ml-1 size-4 animate-spin" />}

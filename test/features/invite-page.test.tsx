@@ -6,7 +6,7 @@ import { HttpError } from '@/lib/http'
 
 const api = vi.hoisted(() => ({ load: vi.fn(), send: vi.fn(), error: vi.fn() }))
 vi.mock('@/lib/http', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/http')>(), fetchJson: api.load }))
-vi.mock('@/lib/auth/client', () => ({ authClient: { emailOtp: { sendVerificationOtp: api.send } }, signOut: vi.fn() }))
+vi.mock('@/lib/auth/client', () => ({ authClient: { emailOtp: { sendVerificationOtp: api.send } } }))
 vi.mock('sonner', () => ({ toast: { error: api.error } }))
 
 afterEach(() => {

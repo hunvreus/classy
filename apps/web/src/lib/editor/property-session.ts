@@ -4,7 +4,7 @@ import { readProperties, type EditableProperty, type Property, type PropertyType
 
 type PendingValue = { value: PropertyValue; hint?: PropertyType }
 export type PropertyChange = PendingValue | { name: string }
-export type NewProperty = { request: number; name: string; type?: PropertyType; input?: string }
+export type NewProperty = { request: number; name: string; type?: PropertyType; input?: string; skipFocus?: boolean }
 type PropertyInput = { type: PropertyType | 'name'; input: string }
 export type PropertyEdit = PropertyInput & {
   base: EditableProperty
@@ -129,7 +129,7 @@ export const propertySession = StateField.define<PropertySession>({
       if (effect.is(draft)) {
         const { nextId, draft: current } = session
         if (effect.value === true) {
-          session = { ...session, nextId: nextId + 1, draft: { name: '', ...current, request: nextId } }
+          session = { ...session, nextId: nextId + 1, draft: { name: '', ...current, request: nextId, skipFocus: false } }
         } else if (current) {
           session = { ...session, draft: effect.value ? { ...current, ...effect.value } : undefined }
         }

@@ -37,28 +37,13 @@ export function useWorkspaceTree({ noteId, onSelectWorkspacePath, workspaceId }:
   const enabled = Boolean(workspaceId)
   const workspaceQuery = useQuery({ ...queries.metadata, enabled })
   const entriesQuery = useQuery({ ...queries.entries, enabled })
-  const workspacesQuery = useQuery({ ...queries.workspaces, enabled })
   const data = useMemo<WorkspaceData | null>(() => {
-    if (!workspaceQuery.data || !entriesQuery.data || !workspacesQuery.data) {
-      return null
-    }
-
-    const workspaces = workspacesQuery.data.workspaces.some((workspace) => workspace.id === workspaceQuery.data.workspace.id)
-      ? workspacesQuery.data.workspaces
-      : [...workspacesQuery.data.workspaces, { ...workspaceQuery.data.workspace, accessKind: 'shared' as const, role: null }]
-
-    return {
-      ...workspaceQuery.data,
-      files: entriesQuery.data.files,
-      folders: entriesQuery.data.folders,
-      notes: entriesQuery.data.notes,
-      workspaces,
-    }
-  }, [entriesQuery.data, workspaceQuery.data, workspacesQuery.data])
-  const failed = [workspaceQuery, entriesQuery, workspacesQuery].filter(query => query.isError)
-  const loading = !workspaceId
-    ? false
-    : workspaceQuery.isPending || entriesQuery.isPending || workspacesQuery.isPending
+    if (!workspaceQuery.data || !entriesQuery.data) return null
+    const { files, folders, notes } = entriesQuery.data
+    return { ...workspaceQuery.data, files, folders, notes }
+  }, [workspaceQuery.data, entriesQuery.data])
+  const failed = [workspaceQuery, entriesQuery].filter(query => query.isError)
+  const loading = enabled && (workspaceQuery.isPending || entriesQuery.isPending)
 
   useEffect(() => {
     onSelectWorkspacePathRef.current = onSelectWorkspacePath
@@ -136,7 +121,7 @@ export function useWorkspaceTree({ noteId, onSelectWorkspacePath, workspaceId }:
       const currentWorkspaceView = queryClient.getQueryData<WorkspaceMetadata>(queryKeys.workspaceView(workspaceId))
       const currentEntries = queryClient.getQueryData<Pick<WorkspaceData, 'files' | 'folders' | 'notes'>>(queryKeys.workspaceEntries(workspaceId))
       const current = currentWorkspaceView && currentEntries
-        ? { ...currentWorkspaceView, ...currentEntries, workspaces: data?.workspaces ?? [] }
+        ? { ...currentWorkspaceView, ...currentEntries }
         : data
       const next = typeof action === 'function'
         ? action(current ?? null)

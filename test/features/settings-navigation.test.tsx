@@ -5,7 +5,7 @@ import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SettingsLayout } from '@/features/settings/settings-layout'
-import { signOut } from '@/lib/auth/client'
+import { signOut } from '@/lib/auth/session'
 import { listenForDesktopSettings } from '@/lib/desktop'
 import { queryKeys } from '@/lib/query'
 
@@ -36,7 +36,7 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock('@tanstack/react-router', () => routerMocks)
 vi.mock('@/hooks/use-app-events', () => ({ useAppEvents: vi.fn() }))
-vi.mock('@/lib/auth/client', () => ({ signOut: vi.fn() }))
+vi.mock('@/lib/auth/session', () => ({ signOut: vi.fn() }))
 vi.mock('@/lib/workspace/api', () => apiMocks)
 
 describe('settings navigation', () => {

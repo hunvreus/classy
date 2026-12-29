@@ -19,6 +19,14 @@ Tests should prove behavior before refactors and catch regressions after cleanup
 - To test both packaged CLIs together, also run `pnpm build:cli` and `node scripts/test/accounts.mjs --node-only --packages-only`. The test installs the tarballs in a temporary directory, compares the uploaded image bytes, publishes a note explicitly and looks it up with a read-only API key.
 - `docker build -t classy:verify . && bash scripts/test/container.sh classy:verify` checks Caddy, app readiness, the login page and a SQLite backup and restore with a file revision. It uses a temporary Compose project, synthetic credentials and disposable volumes. The Docker host needs read access to the temporary directory.
 
+## Measure a cold start
+
+After `pnpm build` and `pnpm exec playwright-core install firefox`, run `node scripts/test/accounts.mjs --startup-only`. Use `--node-only` or `--worker-only` to isolate SQLite or local D1. Each runtime serves the production client to 30 fresh browser contexts per scenario. The server is already running. Authenticated scenarios start with only a test session cookie. Timed contexts block service worker registration so closing a page cannot start a full offline download during the next visit.
+
+The timer runs from navigation until the target stays visible through a paint opportunity. The targets are the enabled email input, the new account’s name field, the public article containing the test note and the editable document containing that note. The table gives p50, p75 and p95 in milliseconds. Compare builds on the same machine and network. Local timings exclude real network latency, sign-in and time spent entering account details.
+
+Set `CLASSY_STARTUP_TRACE=1` to print response timings, resource paths and decoded byte counts for the test accounts. CI sets `CLASSY_STARTUP_RUNS=1` on Node to check the JavaScript budgets and navigation behavior. Timing is informational. Separate checks delay the live session and workspace list, verify the read-only preview and first save, and confirm that another workspace appears after retry. They also exercise typing during a delayed properties download, profile recovery and desktop sign-out without the sign-in module.
+
 ## Expectations
 
 - Add characterization tests before decomposing large modules.

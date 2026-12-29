@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../fixtures/editor'
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { EditorView } from '@codemirror/view'
@@ -13,8 +14,6 @@ import { handleModeShortcut } from '@/lib/editor/shortcuts'
 import { classyCollab } from '@/vendor/y-codemirror-next/classy-collab'
 
 HTMLElement.prototype.scrollIntoView ??= () => {}
-Range.prototype.getClientRects ??= () => document.body.getClientRects()
-Range.prototype.getBoundingClientRect ??= () => new DOMRect()
 
 const visual = new Compartment()
 let view: EditorView

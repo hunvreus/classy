@@ -1,3 +1,4 @@
+import { takeInitialAccess } from './startup'
 import { createRouter as createTanStackRouter } from '@tanstack/react-router'
 import { getAccess } from './lib/auth/functions'
 import { createQueryClient } from './lib/query'
@@ -6,7 +7,7 @@ import { routeTree } from './routeTree.gen'
 export function getRouter() {
   // Share the first check through redirects, never across completed navigations.
   let starting = true
-  let first: ReturnType<typeof getAccess> | undefined
+  let first = takeInitialAccess()
   const router = createTanStackRouter({
     routeTree,
     context: {

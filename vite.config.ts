@@ -22,12 +22,12 @@ export default defineConfig({
     outDir: '.output/public',
     rolldownOptions: {
       output: {
-        // Cache the parsers independently of editing code and group small syntax grammars for offline installs.
+        // Keep the framework and its dependencies together, then group the
+        // static imports required by every page before the optional UI.
         codeSplitting: {
           groups: [{
             name: 'framework',
             test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler|@tanstack)[\\/]/,
-            includeDependenciesRecursively: false,
           }, {
             name: 'editor-parsers',
             test: /[\\/]node_modules[\\/](?:yaml|htmlparser2|entities)[\\/]/,
@@ -37,6 +37,24 @@ export default defineConfig({
             test: /[\\/]@codemirror[\\/]legacy-modes[\\/]/,
             includeDependenciesRecursively: false,
             maxSize: 140_000,
+          }, {
+            // The first module can start a note's session check before React.
+            // Keep Vite's preload polyfill here so the HTML entry stays import-only.
+            name: 'access',
+            test: /[\\/]apps[\\/]web[\\/]src[\\/]startup\.ts$|modulepreload-polyfill/,
+          }, {
+            name: 'startup',
+            test: /[\\/]apps[\\/]web[\\/]src[\\/]main\.tsx$/,
+          }, {
+            name: 'controls',
+            test: /[\\/]components[\\/]ui[\\/](?:avatar|checkbox|field|input-group|tooltip|dialog)\.tsx$/,
+          }, {
+            // The workspace reads Markdown without loading CodeMirror.
+            name: 'markdown',
+            test: /[\\/]node_modules[\\/]@lezer[\\/]markdown[\\/]/,
+          }, {
+            name: 'editor-html',
+            test: /[\\/]node_modules[\\/]@codemirror[\\/]lang-html[\\/]/,
           }],
         },
       },

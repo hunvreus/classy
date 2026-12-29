@@ -1,9 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, lazyRouteComponent } from '@tanstack/react-router'
 
-import { OnboardingPage } from '@/features/onboarding/onboarding-page'
 import { normalizeRedirectTarget } from '@/lib/auth/redirect'
 
+const OnboardingPage = lazyRouteComponent(() => import('@/features/onboarding/onboarding-page'), 'OnboardingPage')
+
 export const Route = createFileRoute('/_protected/onboarding')({
+  codeSplitGroupings: [],
+  loader: () => OnboardingPage.preload?.(),
   validateSearch: (search: Record<string, unknown>) => ({
     redirect: typeof search.redirect === 'string' ? search.redirect : undefined,
   }),

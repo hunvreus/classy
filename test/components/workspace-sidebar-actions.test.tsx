@@ -89,6 +89,46 @@ describe('Workspace resource actions', () => {
     vi.restoreAllMocks()
   })
 
+  it.each(['expanded', 'closed', 'delayed'])('reveals the selected note with a large folder %s', state => {
+    const data = workspaceData()
+    const [first] = data.notes
+    data.notes = Array.from({ length: 110 }, (_, i) => ({ ...first, id: 'note-' + i, name: 'Note ' + i }))
+    if (state === 'closed') data.notes[109].parentFolderId = null
+    vi.useFakeTimers()
+    const finishFrames = () => {
+      for (let i = 0; i < 5; i++) act(() => { vi.advanceTimersToNextFrame() })
+    }
+    const scroll = vi.fn()
+    const original = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = scroll
+    try {
+      const sidebar = renderSidebar({
+        data, activeNoteId: 'note-109', expandedFolders: { folder_1: state === 'expanded' },
+      })
+      const rows = () => document.querySelectorAll('[data-sidebar-note-id]')
+      if (state === 'delayed') {
+        finishFrames()
+        expect(scroll).not.toHaveBeenCalled()
+        sidebar.rerender({ expandedFolders: { folder_1: true } })
+      }
+      if (state !== 'closed') {
+        expect(rows().length).toBeGreaterThan(0)
+        expect(rows().length).toBeLessThan(data.notes.length)
+        expect(scroll).not.toHaveBeenCalled()
+        finishFrames()
+      }
+      const selected = document.querySelector('[data-sidebar-note-id="note-109"]')
+      expect(selected).not.toBeNull()
+      expect(scroll).toHaveBeenCalledOnce()
+      expect(scroll.mock.contexts[0] === selected).toBe(true)
+      expect(rows()).toHaveLength(state === 'closed' ? 1 : data.notes.length)
+      sidebar.rerender({ expandedFolders: { folder_1: state !== 'closed', another: true } })
+      expect(scroll).toHaveBeenCalledOnce()
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original
+    }
+  })
+
   it.each([true, false])('keeps the separated panel toggle last with Save visible = %s', save => {
     const toggle = vi.fn()
     render(
@@ -568,6 +608,7 @@ describe('Workspace resource actions', () => {
 })
 
 function renderSidebar(options: {
+  activeNoteId?: string
   data?: WorkspaceData
   dragItem?: EntryTarget
   dragTarget?: string | null
@@ -618,7 +659,7 @@ function renderSidebar(options: {
         <WorkspaceSidebar
           activeFolderId={null}
           activeNoteKey={null}
-          activeNoteId={null}
+          activeNoteId={options.activeNoteId ?? null}
           activeTrash={false}
           activeWorkspaceId="workspace_1"
           currentUser={currentUser}
@@ -707,19 +748,5 @@ function workspaceData(): WorkspaceData {
       name: 'Classy',
       updatedAt: now,
     },
-    workspaces: [
-      {
-        accessKind: 'member',
-        createdAt: now,
-        createdByUserId: 'user_1',
-        default: true,
-        handle: 'hunvreus',
-        id: 'workspace_1',
-        image: null,
-        name: 'Classy',
-        role: 'owner',
-        updatedAt: now,
-      },
-    ],
   }
 }

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../fixtures/editor'
 import { toggleInlineMath } from '@/lib/editor/markdown-commands'
 import { addProperty, propertyDocument } from '@/lib/editor/properties'
 import { EditorView } from '@codemirror/view'
@@ -8,10 +9,6 @@ import { markdownEditor } from '@/features/workspace/editor/setup'
 import { livePreview, previewFilesChanged } from '@/lib/editor/live-preview'
 import { markdownLinkAt } from '@/lib/editor/references'
 import { slashCommandsWithTrigger } from '@/lib/editor/slash-commands'
-
-// CodeMirror measures text after widget updates. jsdom has no Range geometry.
-Range.prototype.getClientRects ??= () => document.body.getClientRects()
-Range.prototype.getBoundingClientRect ??= () => new DOMRect()
 
 let view: EditorView
 function show(doc: string) {

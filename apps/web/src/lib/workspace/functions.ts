@@ -1,8 +1,12 @@
 import type { DefaultLanding, Landing, PublicNotePageData, Visit, WorkspaceTarget } from '@classy/contracts/navigation'
 import { fetchJson } from '@/lib/http'
 
+export function noteRoute(pathname: string) {
+  return /^\/([\w-]+)\/notes\/([\w-]+)\/?$/.exec(pathname)
+}
+
 export function loadPublicNote(pathname: string) {
-  const match = /^\/([\w-]+)\/notes\/([\w-]+)\/?$/.exec(pathname)
+  const match = noteRoute(pathname)
   if (!match) return null
   return fetchJson<PublicNotePageData | null>(`/api/navigation/public/${match[1]}/notes/${match[2]}`, { cache: 'no-store' })
 }

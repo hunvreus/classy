@@ -141,7 +141,7 @@ export function usePropertyEdit(props: FieldProps) {
   const name = usePropertyName(props, release, () => { nextFocus.current = 'value' })
   const field = name.field.ref
   useLayoutEffect(() => {
-    if (draft && field.current) return revealDraft(field.current)
+    if (draft && !draft.skipFocus && field.current) return revealDraft(field.current)
   }, [draft?.request])
   useLayoutEffect(() => { choose(undefined) }, [row?.type, row?.raw])
   // Focus the replacement control after the render that installed it.

@@ -4,7 +4,6 @@ import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { SignIn } from '@/features/auth/sign-in'
 import { type BrowserWait, signInWithProvider } from '@/lib/auth/social'
-import { authClient } from '@/lib/auth/client'
 import type { AuthMethods } from '@/lib/auth/config'
 import { maskInviteEmail } from '@/lib/invites/email'
 import { normalizeRedirectTarget } from '@/lib/auth/redirect'
@@ -66,6 +65,7 @@ export function SignInForm({ methods, redirect, inviteEmail, openFooterLink, ser
     setPending('email')
 
     try {
+      const { authClient } = await import('@/lib/auth/client')
       const result = await authClient.emailOtp.sendVerificationOtp({
         email: normalizedEmail,
         type: 'sign-in',
@@ -96,6 +96,7 @@ export function SignInForm({ methods, redirect, inviteEmail, openFooterLink, ser
     setPending('otp')
 
     try {
+      const { authClient } = await import('@/lib/auth/client')
       const result = await authClient.signIn.emailOtp({
         email,
         otp,

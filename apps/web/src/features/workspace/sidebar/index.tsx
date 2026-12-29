@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { startTransition, useEffect, useMemo, useState } from "react";
 import { FolderPlus, PencilEdit, Trash2 } from "@/components/icons";
 import {
   Sidebar as UiSidebar, SidebarContent, SidebarGroup, SidebarGroupContent,
@@ -17,7 +17,7 @@ import { WorkspaceSidebarFooter, WorkspaceSidebarHeader } from "./navigation";
 import { useSidebarNotifications } from "./notifications";
 import type { SectionOrder } from "./section";
 import { SidebarShowMore } from "./show-more";
-import { buildTreeModel } from "./tree";
+import { buildTreeModel, type TreeModel } from "./tree";
 import { WorkspacePicker } from "./workspace-picker";
 import { WorkspaceTree, type TreeOptions } from "./workspace-tree";
 
@@ -55,12 +55,17 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
   };
   const trash = trashDrop(props, treeModel);
   const { tree, kind, id } = revealTarget(props);
+  // The active ID can arrive before the route has opened its parent folders.
+  const parent = props.activeNoteId ? treeModel.notes.get(props.activeNoteId)?.parentFolderId : null;
+  const noteHidden = !!closedAncestor(treeModel, props.expandedFolders, parent ?? null);
+  const hidden = kind === "note" && noteHidden;
+  const rowLimit = useInitialRowLimit(treeModel, props, noteHidden);
   useEffect(() => {
-    if (!id) return;
+    if (!id || hidden || rowLimit !== undefined) return;
     const selector = '[data-sidebar-tree-id="' + CSS.escape(tree) +
       '"][data-sidebar-' + kind + '-id="' + CSS.escape(id) + '"]';
     contentRef.current?.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: "nearest" });
-  }, [contentRef, tree, kind, id]);
+  }, [contentRef, tree, kind, id, hidden, rowLimit]);
 
   return (
     <UiSidebar>
@@ -69,9 +74,8 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
         onSearch={props.onOpenSearch}
         picker={
           <WorkspacePicker
-            activeWorkspaceId={props.activeWorkspaceId}
+            workspace={props.data.workspace}
             canManageWorkspace={props.data.permissions.canManageWorkspace}
-            workspaces={props.data.workspaces}
             onCreateWorkspace={props.onCreateWorkspace}
           />
         }
@@ -100,7 +104,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
         </SidebarMenuItem>
       </WorkspaceSidebarHeader>
 
-      <SidebarContent ref={attachContent}>
+      <SidebarContent ref={attachContent} aria-busy={rowLimit !== undefined}>
         <div className="flex shrink-0 flex-col">
           {order.sections.map(treeId => (
             <WorkspaceTree
@@ -114,7 +118,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
               onToggleFolder={treeId === "favorites" ? id => setFavoriteExpandedFolders(current => ({
                 ...current, [id]: !current[id],
               })) : props.onToggleFolder}
-              entryLimit={treeId === "favorites" && !favoritesExpanded ? 5 : undefined}
+              entryLimit={treeId === "workspace" ? rowLimit : favoritesExpanded ? undefined : 5}
               footer={treeId === "favorites" && favoriteEntries.length > 5 && (
                 <SidebarShowMore expanded={favoritesExpanded} onClick={() => setFavoritesExpanded(value => !value)} />
               )}
@@ -157,6 +161,59 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
       />
     </UiSidebar>
   );
+}
+
+function closedAncestor(model: TreeModel, expanded: Record<string, boolean>, id: string | null) {
+  for (let depth = 0; id && expanded[id] && depth < model.folders.size; depth++) {
+    id = model.folders.get(id)?.parentFolderId ?? null;
+  }
+  return id;
+}
+
+// Render the first screen immediately. A single DOM commit for thousands
+// of rows can stall typing even when React defers the reconciliation.
+function useInitialRowLimit(model: TreeModel, { activeNoteId, expandedFolders }: WorkspaceSidebarProps, noteHidden: boolean) {
+  const first = 32;
+  const step = 64;
+  const [batch, setBatch] = useState(() => {
+    if (!activeNoteId || model.notes.size + model.files.size + model.folders.size <= first + step) return;
+    // The route opens the selected note's ancestors once its content arrives.
+    const parents = new Set<string>();
+    let folder = model.notes.get(activeNoteId)?.parentFolderId;
+    while (folder && !parents.has(folder)) {
+      parents.add(folder);
+      folder = model.folders.get(folder)?.parentFolderId;
+    }
+    let visible = first;
+    let size = first + step;
+    for (const [parent, siblings] of model.children) {
+      if (siblings.length <= visible) continue;
+      const id = closedAncestor(model, expandedFolders, parent);
+      if (!id) visible = siblings.length;
+      if (!id || parents.has(id)) size = Math.max(size, siblings.length);
+    }
+    if (size > first + step) return { count: first, size, visible, activeNoteId };
+  });
+  // Finish visible groups, then wait to batch the selected branch until it opens.
+  const waiting = batch && noteHidden && batch.count >= batch.visible;
+  useEffect(() => {
+    if (!batch) return;
+    if (batch.activeNoteId !== activeNoteId) {
+      setBatch(undefined);
+      return;
+    }
+    if (waiting) return;
+    const next = () => {
+      const count = batch.count + step;
+      startTransition(() => setBatch(count < batch.size ? { ...batch, count } : undefined));
+    };
+    let frame = requestAnimationFrame(() => {
+      if (batch.count === first) frame = requestAnimationFrame(next);
+      else next();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [batch, activeNoteId, waiting]);
+  return !waiting && batch?.activeNoteId === activeNoteId ? batch?.count : undefined;
 }
 
 function revealTarget(props: WorkspaceSidebarProps) {

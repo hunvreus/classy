@@ -16,7 +16,7 @@ vi.mock('@tanstack/react-router', () => ({
   useRouter: () => ({ invalidate }),
 }))
 
-vi.mock('@/lib/auth/client', () => ({ authClient: {}, signOut: vi.fn() }))
+vi.mock('@/lib/auth/client', () => ({ authClient: {} }))
 
 function expectActions(labels: string[]) {
   const empty = screen.getByRole('heading').closest('[data-slot="empty"]')

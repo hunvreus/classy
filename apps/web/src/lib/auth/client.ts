@@ -1,6 +1,3 @@
-import { accountId } from '@/lib/offline/storage'
-import { leaveSession, confirmDiscard } from './session'
-import { toast } from 'sonner'
 import { emailOTPClient, inferAdditionalFields } from 'better-auth/client/plugins'
 import { createAuthClient } from 'better-auth/react'
 
@@ -23,14 +20,3 @@ export const authClient = createAuthClient({
     emailOTPClient(),
   ],
 })
-
-export async function signOut(destination: string) {
-  const user = accountId()
-  if (user && !await confirmDiscard(user)) return
-  const result = await authClient.signOut().catch(() => null)
-  if (!result || result.error) {
-    toast.error('Unable to sign out. Check your connection.')
-    return
-  }
-  await leaveSession(destination, user, { discard: true })
-}

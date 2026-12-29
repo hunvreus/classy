@@ -12,7 +12,7 @@ import { queryKeys } from '@/lib/query'
 import { readRouteWorkspace, writeRouteWorkspace } from '@/lib/route-guard-cache'
 
 vi.mock('@/lib/http', async original => ({ ...await original<typeof import('@/lib/http')>(), fetchJson: vi.fn() }))
-vi.mock('@/lib/auth/client', () => ({ authClient: {}, signOut: vi.fn() }))
+vi.mock('@/lib/auth/client', () => ({ authClient: {} }))
 
 afterEach(() => {
   cleanup()

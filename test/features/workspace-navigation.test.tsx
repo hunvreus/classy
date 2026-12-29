@@ -442,20 +442,6 @@ function workspaceData({
       name: 'Classy',
       updatedAt: now,
     },
-    workspaces: [
-      {
-        accessKind: 'member',
-        createdAt: now,
-        createdByUserId: 'user_1',
-        default: true,
-        handle: 'hunvreus',
-        id: 'workspace_1',
-        image: null,
-        name: 'Classy',
-        role: 'owner',
-        updatedAt: now,
-      },
-    ],
   }
 }
 

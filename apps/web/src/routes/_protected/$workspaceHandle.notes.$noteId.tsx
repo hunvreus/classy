@@ -8,10 +8,4 @@ export const Route = createFileRoute('/_protected/$workspaceHandle/notes/$noteId
     prefetchNoteRoute(context.queryClient, context.workspace.id, params.noteId, context.session.user.id)
   },
   loader: ({ context }) => context.workspace ? preloadNote() : undefined,
-  component: WorkspaceNotePage,
 })
-
-function WorkspaceNotePage() {
-  // Marker route: the persistent workspace shell reads this route's params.
-  return null
-}

@@ -1,5 +1,3 @@
-import { authClient } from './client'
-
 type Provider = 'google' | 'github'
 type SignInBridge = {
   postMessage: (input: { provider: Provider, challenge: string } | { action: 'cancel', challenge: string }) => Promise<string | null>
@@ -23,6 +21,7 @@ export function desktopSignInBridge() {
 export async function signInWithProvider(provider: Provider, callbackURL: string, onWait: (wait: BrowserWait | null) => void) {
   const bridge = desktopSignInBridge()
   if (!bridge) {
+    const { authClient } = await import('./client')
     const result = await authClient.signIn.social({ provider, callbackURL })
     if (result.error) throw new Error(result.error.message ?? 'Sign-in failed.')
     return

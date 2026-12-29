@@ -12,7 +12,7 @@ import { SettingsRow } from "@/features/settings/settings-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { signOut } from "@/lib/auth/client";
+import { signOut } from "@/lib/auth/session";
 import { timePerf } from "@/lib/perf";
 import { loadProfile, updateProfile, type Profile, type ProfilePatch } from "@/lib/profile/api";
 import { cacheProfile } from "@/lib/profile/cache";

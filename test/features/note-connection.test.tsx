@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../fixtures/editor'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createRef, type ComponentProps } from 'react'
@@ -15,9 +16,6 @@ import { defaultEditorPreferences as preferences } from '@/lib/user/config'
 import { toast } from 'sonner'
 import { store } from '@/lib/offline/journal'
 import { pending } from '../pending'
-
-Range.prototype.getClientRects ??= () => document.body.getClientRects()
-Range.prototype.getBoundingClientRect ??= () => new DOMRect()
 
 const user = { id: 'author', name: 'Editor', image: null, handle: null, email: null, kind: 'user' as const }
 const writable = {

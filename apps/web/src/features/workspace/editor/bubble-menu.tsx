@@ -14,7 +14,13 @@ import {
 import { createRoot, type Root } from 'react-dom/client'
 
 import { hoverImage, imageElementAt, selectImage, selectedImage } from '@/lib/editor/file-embed'
-import { EditorBubbleMenuView } from '@/features/workspace/editor/bubble-menu-view'
+import { lazyTool } from './lazy-tool'
+
+const EditorBubbleMenuView = lazyTool(
+  () => import('./bubble-menu-view').then(m => m.EditorBubbleMenuView),
+  'Couldn’t load the toolbar. Reload after your changes sync.',
+)
+
 type BubbleState = {
   target: number
   hovering?: boolean

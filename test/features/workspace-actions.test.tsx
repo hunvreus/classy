@@ -160,7 +160,6 @@ describe("useWorkspaceActions", () => {
     const workspaceId = data.workspace.id
     const client = createQueryClient()
     client.setDefaultOptions({ queries: { staleTime: Infinity, retry: false } })
-    client.setQueryData(queryKeys.workspaces(), { workspaces: [] })
     seedWorkspaceCache(client, data)
     apiMocks.loadWorkspaceById.mockResolvedValue({ workspace: data.workspace, permissions: data.permissions })
     apiMocks.loadWorkspaceEntries.mockResolvedValue({ files: [], folders: [], notes })
@@ -228,10 +227,25 @@ describe("useWorkspaceActions", () => {
     expect(client.getQueryState(other)?.isInvalidated).toBe(type === 'reconnect')
   })
 
+  it('opens the current workspace while the list of other workspaces is still loading', async () => {
+    const client = createQueryClient()
+    const data = workspaceData({ files: [], folders: [], notes: [note({ id: 'selected' })] })
+    seedWorkspaceCache(client, data)
+    const list = pending<{ workspaces: [] }>()
+    const fetching = client.prefetchQuery({ queryKey: queryKeys.workspaces(), queryFn: () => list.promise })
+    const { result } = renderHook(
+      () => useWorkspaceTree({ workspaceId: data.workspace.id, noteId: 'selected' }),
+      { wrapper: queryClientWrapper(client) },
+    )
+    expect(result.current.loading).toBe(false)
+    expect(result.current.data?.notes).toEqual(data.notes)
+    list.resolve({ workspaces: [] })
+    await fetching
+  })
+
   it("preserves each workspace's expanded folders when switching between cached trees", () => {
     const client = createQueryClient()
     client.setDefaultOptions({ queries: { staleTime: Infinity } })
-    client.setQueryData(queryKeys.workspaces(), { workspaces: [] })
     for (const id of ["one", "two"]) {
       const data = workspaceData({ files: [], folders: [folder({ id })], notes: [] })
       data.workspace.id = id
@@ -851,20 +865,6 @@ function workspaceData({
       name: "Classy",
       updatedAt: now,
     },
-    workspaces: [
-      {
-        accessKind: "member",
-        createdAt: now,
-        createdByUserId: "user_1",
-        default: true,
-        handle: "hunvreus",
-        id: "workspace_1",
-        image: null,
-        name: "Classy",
-        role: "owner",
-        updatedAt: now,
-      },
-    ],
   };
 }
 

@@ -42,7 +42,7 @@ import type {
   WorkspaceUser,
 } from "@/lib/workspace/types";
 import { useWorkspaceActions } from "@/features/workspace/state/use-actions";
-import { signOut } from "@/lib/auth/client";
+import { signOut } from "@/lib/auth/session";
 import { noteQuery } from "../state/queries";
 import { isOptimisticNoteId, optimisticNoteIdentityKey } from "@/lib/workspace/optimistic";
 import { markPerf } from "@/lib/perf";

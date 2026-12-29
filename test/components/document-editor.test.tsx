@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../fixtures/editor'
 import { EditorView, runScopeHandlers } from '@codemirror/view'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { propertyFiles } from '@/lib/editor/property-files'
@@ -7,10 +8,6 @@ import { toast } from 'sonner'
 import { createRef } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DocumentEditor, type EditorSession } from '@/features/workspace/editor/document-editor'
-
-// jsdom omits Range geometry used by CodeMirror after focus changes.
-Range.prototype.getClientRects ??= () => document.body.getClientRects()
-Range.prototype.getBoundingClientRect ??= () => new DOMRect()
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 

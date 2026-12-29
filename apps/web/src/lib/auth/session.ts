@@ -1,8 +1,10 @@
+import { toast } from 'sonner'
+import { fetchJson } from '@/lib/http'
 import { clearClassyLocalStorage } from '@/lib/browser-storage'
 import { clearOffline } from '@/lib/offline/cache'
 import { accountId, draftKey, uploadsCacheName } from '@/lib/offline/storage'
 
-export async function confirmDiscard(owner: string) {
+async function confirmDiscard(owner: string) {
   try {
     const drafts = Object.keys(localStorage).some(key => key.startsWith(draftKey(owner)))
     const queue = 'caches' in window && await caches.open(uploadsCacheName(owner))
@@ -11,6 +13,24 @@ export async function confirmDiscard(owner: string) {
   } catch {
     return window.confirm('Unable to check for unsynced edits and uploads. Sign out and discard pending changes?')
   }
+}
+
+// The native menu must be able to end a session even if an optional sign-in chunk is unavailable.
+export async function signOut(destination: string) {
+  const owner = accountId()
+  if (owner && !await confirmDiscard(owner)) return
+  if (owner !== accountId()) return
+  const result = await fetchJson<{ success: boolean }>('/api/auth/sign-out', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+    redirect: 'error',
+  }).catch(() => null)
+  if (result?.success !== true) {
+    toast.error('Unable to sign out. Check your connection.')
+    return
+  }
+  await leaveSession(destination, owner, { discard: true })
 }
 
 async function removeUploads(owner: string) {

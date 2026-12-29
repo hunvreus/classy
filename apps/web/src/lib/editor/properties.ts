@@ -4,8 +4,10 @@ import { draft, hasDraftInput, propertySession } from './property-session'
 import { propertyFiles, previewFilesChanged } from './property-files'
 import { EditorSelection, EditorState, Facet, Prec, StateField } from '@codemirror/state'
 import { Decoration, EditorView, keymap, runScopeHandlers, WidgetType } from '@codemirror/view'
-import { mountProperties, type PropertyTableData } from '@/features/workspace/editor/property-table'
-import { destroyWidget } from '@/features/workspace/editor/widget-root'
+import { createElement } from 'react'
+import { lazyTool } from '@/features/workspace/editor/lazy-tool'
+import type { PropertyTableData } from '@/features/workspace/editor/property-table'
+import { destroyWidget, renderWidget } from '@/features/workspace/editor/widget-root'
 import { canEdit } from './helpers'
 import { hasPrimaryModifier } from './modifiers'
 
@@ -63,6 +65,17 @@ function focusBody(view: EditorView) {
   view.dispatch({ selection: { anchor }, scrollIntoView: true })
 }
 
+const PropertyTable = lazyTool(
+  () => import('@/features/workspace/editor/property-table').then(m => m.PropertyTable),
+  'Couldn’t load properties. Switch to Markdown to edit them.',
+  ({ host, view, data }) => {
+    const current = view.state.field(propertySession, false)?.draft
+    if (host.isConnected && current && !current.skipFocus && current.request === data.draft?.request) {
+      view.dispatch({ effects: draft.of({ skipFocus: true }) })
+    }
+  },
+)
+
 class Properties extends WidgetType {
   constructor(readonly data: PropertyTableData) { super() }
   // Blur and Add can dispatch before the next layout. A one-line estimate
@@ -101,7 +114,7 @@ class Properties extends WidgetType {
     return host
   }
   updateDOM(host: HTMLElement, view: EditorView) {
-    mountProperties(host, view, this.data)
+    renderWidget(host, createElement(PropertyTable, { key: this.data.document, host, view, data: this.data }))
     return true
   }
   destroy = destroyWidget

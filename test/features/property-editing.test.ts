@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../fixtures/editor'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { EditorView } from '@codemirror/view'
@@ -8,9 +9,6 @@ import { markdownEditor } from '@/features/workspace/editor/setup'
 import { livePreview } from '@/lib/editor/live-preview'
 import { finishPropertyEdit } from '@/lib/editor/properties'
 import { handleModeShortcut } from '@/lib/editor/shortcuts'
-
-Range.prototype.getClientRects ??= () => document.body.getClientRects()
-Range.prototype.getBoundingClientRect ??= () => new DOMRect()
 
 const visual = new Compartment()
 let view: EditorView

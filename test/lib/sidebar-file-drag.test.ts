@@ -105,7 +105,6 @@ function workspace(files: Array<FileAsset>, folders: Array<Folder>, notes: Array
       name: 'Workspace',
       updatedAt: '2026-01-01T00:00:00.000Z',
     },
-    workspaces: [],
   }
 }
 

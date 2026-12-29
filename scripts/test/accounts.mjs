@@ -1,5 +1,6 @@
 import { verifyCheckpoints, verifyDriveAccess } from './live-notes.mjs'
 import { verifyPackages } from './packages.mjs'
+import { benchmarkStartup } from './startup.mjs'
 import { verifyLocalFiles } from './local-files.mjs'
 import { pdf, verifyFiles } from './file-viewer.mjs'
 import { verifyAgentTools } from "./agent-tools.mjs"
@@ -161,10 +162,13 @@ async function exercise(worker, port) {
     if (worker) {
       execFileSync(wrangler, ['d1', 'migrations', 'apply', 'DIRECTORY', ...common], { env })
     }
-    await start(process.argv.includes('--tree-only') || process.argv.includes('--packages-only') ? config : interrupted)
+    await start(process.argv.some(flag => ['--tree-only', '--packages-only', '--startup-only'].includes(flag)) ? config : interrupted)
     const a = await login('alice@classy.test')
     const b = await login('bob@classy.test')
     const workspace = (await req(a, 'workspaces')).workspaces[0].id
+    if (process.argv.includes('--startup-only')) {
+      return await benchmarkStartup({ origin, req, owner: a, newcomer: b, workspace, until })
+    }
     if (process.argv.includes('--editor-only')) {
       assert.ok(!worker && process.env.CLASSY_TAURI_TEST)
       await req(a, 'onboarding', { action: 'complete' })

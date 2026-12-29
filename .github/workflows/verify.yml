@@ -56,6 +56,7 @@ jobs:
       - run: pnpm test:drive
       - run: pnpm test:agent
       - run: pnpm test:local-files
+      - run: CLASSY_STARTUP_RUNS=1 node scripts/test/accounts.mjs --node-only --startup-only
       - run: node scripts/test/deployment.mjs
       - run: python3 scripts/test/cli.py
       - run: node --test apps/cli/test/*.mjs
