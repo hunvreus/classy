@@ -41,9 +41,15 @@ def verified_run(number, commit):
     jobs = api(prefix + "/jobs")["jobs"]
     if {job["name"] for job in jobs if job["conclusion"] == "success"} != JOBS:
         raise ValueError("Incomplete Verify jobs")
-    items = api(prefix + "/artifacts")["artifacts"]
-    bundles = {a["name"]: a for a in items if not a["expired"] and a["workflow_run"]["head_sha"] == commit}
-    if set(bundles) != BUNDLES or len(items) != len(BUNDLES):
+    # Reruns can retain previous attempts. Select the latest live upload of
+    # each package on this exact commit, independent of the API's sort order.
+    uploads = api(prefix + "/artifacts?per_page=100")
+    items = uploads["artifacts"]
+    if uploads.get("total_count", len(items)) != len(items):
+        raise ValueError("Incomplete Verify artifact inventory")
+    bundles = {a["name"]: a for a in sorted(items, key=lambda a: a["id"])
+               if not a["expired"] and a["workflow_run"]["head_sha"] == commit}
+    if set(bundles) != BUNDLES:
         raise ValueError("Missing or expired packages. Re-run Verify on the exact main commit")
     return bundles
 
@@ -75,6 +81,8 @@ def tag_message(number, checksum, image):
 
 def from_tag(tag, commit):
     ref = "refs/tags/" + tag
+    if read("git", "cat-file", "-t", ref) != "tag":
+        raise ValueError("Expected an annotated release tag")
     if read("git", "rev-parse", ref + "^{commit}") != commit:
         raise ValueError("Tag does not match the checked-out revision")
     message = read("git", "for-each-ref", "--format=%(contents:subject)%0a%(contents:body)", ref)

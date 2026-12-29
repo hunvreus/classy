@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/release"))
 import prepare
 import publish
+import signer
 import verified
 
 
@@ -31,13 +32,23 @@ class ReleaseFlow(unittest.TestCase):
         run = dict(repository=repo, head_repository=repo, path=".github/workflows/verify.yml", event="push",
                    status="completed", conclusion="success", head_branch="main", head_sha="abc")
         jobs = {"jobs": [{"name": name, "conclusion": "success"} for name in verified.JOBS]}
-        artifacts = {"artifacts": [dict(name=n, expired=False, workflow_run={"head_sha": "abc"}) for n in verified.BUNDLES]}
+        items = [dict(id=i, name=n, expired=False, workflow_run={"head_sha": "abc"})
+                 for i, n in enumerate(sorted(verified.BUNDLES), 1)]
+        artifacts = {"artifacts": items}
 
         def check(**change):
             with patch.object(verified, "api", side_effect=[run | change, jobs, artifacts]):
                 return verified.verified_run("7", "abc")
 
         self.assertEqual(set(check()), verified.BUNDLES)
+        # An earlier attempt can still be listed, in either order.
+        old = [a | {"expired": True} for a in items]
+        latest = [a | {"id": a["id"] + 10} for a in items]
+        for previous in (items, old):
+            for entries in (previous + latest, latest + previous):
+                artifacts["artifacts"] = entries
+                self.assertEqual(check(), {a["name"]: a for a in latest})
+        artifacts["artifacts"] = items
         for change in [dict(head_sha="def"), dict(event="pull_request"), dict(head_branch="dev"),
                        dict(head_repository={"full_name": "fork/classy"}), dict(conclusion="failure"),
                        dict(path=".github/workflows/release.yml")]:
@@ -85,6 +96,9 @@ class ReleaseFlow(unittest.TestCase):
         sums.write_text("manifest")
         checksum = verified.digest(sums)
         tag = "v1.2.3"
+        git("tag", "v1.2.2")
+        with self.assertRaisesRegex(ValueError, "annotated"):
+            verified.from_tag("v1.2.2", sha)
         git("tag", "-a", tag, "-m", verified.tag_message("123", checksum, "sha256:" + checksum))
         self.assertEqual(verified.from_tag(tag, sha), ("123", checksum, "sha256:" + checksum))
         with self.assertRaisesRegex(ValueError, "revision"):
@@ -121,23 +135,63 @@ class ReleaseFlow(unittest.TestCase):
                 prepare.upload_draft(tag, self.root)
             self.assertEqual(run.call_count, 1)
 
+    def test_signing_retries_local_errors_but_never_resubmits_an_uncertain_upload(self):
+        bundle = signer.PRODUCTS["Editor"]
+        creds = ("identity", "team", {bundle: "app", bundle + ".drive": "extension"})
+        folder = self.root / "cache"
+        archive = folder / "Classy Editor.xcarchive"
+        def sign():
+            signer.sign(Path("input.zip"), "Editor", folder, creds)
+
+        with patch.object(signer, "check_bundle", return_value=signer.INFO), patch.object(signer, "run") as run:
+            run.side_effect = [None, RuntimeError("failed to sign")]
+            with self.assertRaisesRegex(RuntimeError, "failed to sign"):
+                sign()
+            self.assertFalse(archive.exists())
+            run.side_effect = [None, None, RuntimeError("lost connection")]
+            with self.assertRaisesRegex(RuntimeError, "lost connection"):
+                sign()
+            self.assertTrue(archive.exists())
+            self.assertEqual(run.call_args.args[:2], ("xcodebuild", "-exportArchive"))
+            with self.assertRaisesRegex(SystemExit, "Unconfirmed submission"):
+                sign()
+
+    def test_notarization_waits_for_processing_and_stops_on_rejection(self):
+        def export():
+            signer.export_notarized(self.root / "Editor.xcarchive", self.root / "stapled")
+
+        pending = subprocess.CalledProcessError(1, "xcodebuild", output="Notarization is still in progress")
+        rejected = subprocess.CalledProcessError(1, "xcodebuild", output="Notarization was rejected")
+        with patch.object(signer, "run", side_effect=[pending, None, rejected]) as run, patch("time.sleep") as wait:
+            export()
+            self.assertEqual(run.call_count, 2)
+            wait.assert_called_once()
+            with self.assertRaises(subprocess.CalledProcessError):
+                export()
+            self.assertEqual(run.call_count, 3)
+
     def test_push_retries_only_registry_failure_and_stops_at_three(self):
         for name, script in [("sleep", "exit 0"), ("docker", """
 if [ "$1" = push ]; then
   echo push >> calls
   [ "$(wc -l <calls)" -ge "$SUCCESS" ]
 else
-  [ "$1" = buildx ]
+  [ "$1" = buildx ] && echo inspect >> inspections
+  [ "$(wc -l <inspections)" -ge "$READABLE" ]
 fi""")]:
             path = self.root / name
             path.write_text("#!/bin/sh\n" + script)
             path.chmod(0o755)
-        for success, status, count in [(1, 0, 1), (2, 0, 2), (4, 1, 3)]:
+        for success, readable, status, count in [(1, 1, 0, 1), (2, 1, 0, 2), (4, 1, 1, 3),
+                                                  (1, 2, 0, 1), (1, 4, 1, 1)]:
             Path("calls").write_text("")
+            Path("inspections").write_text("")
             result = subprocess.run(["bash", ROOT / "scripts/release/push-image.sh", "test:1"],
-                                    env=dict(os.environ, SUCCESS=str(success), PATH=f"{self.root}:/usr/bin:/bin"))
+                                    env=dict(os.environ, SUCCESS=str(success), READABLE=str(readable),
+                                             PATH=f"{self.root}:/usr/bin:/bin"))
             self.assertEqual(result.returncode, status)
             self.assertEqual(len(Path("calls").read_text().splitlines()), count)
+            self.assertEqual(len(Path("inspections").read_text().splitlines()), 0 if success > 3 else min(readable, 3))
 
 
 if __name__ == "__main__":

@@ -45,13 +45,13 @@ The command waits for Verify and checks the artifact hashes. It signs the two Ma
 
 #### Recover from interruptions
 
-- If Verify packages expired before tagging, rerun all Verify jobs for that exact commit.
-- Run the same preparation command again to resume a submitted notarization or partial draft upload. Keep `.output/releases` until publication. An unconfirmed Apple upload needs inspection in Xcode before another submission. A different tag manifest or changed draft file stops the command.
-- The image push tries up to three times. If publishing fails before the release becomes public, resolve the error and rerun only the failed job. Leave the protected tag intact.
+- If Verify packages expire before tagging, rerun all Verify jobs for that exact commit. Preparation uses the newest unexpired upload of each package. After tagging, keep the original artifacts. If they expire before publication, prepare a new patch release instead of replacing the tag.
+- Run the same preparation command again to resume a submitted notarization or partial draft upload. It waits up to 20 minutes for a pending Apple result. Keep `.output/releases` until publication. An unconfirmed Apple upload needs inspection in Xcode before another submission. A different tag manifest or changed draft file stops the command.
+- The image push and the registry check each try up to three times. If publishing fails before the release becomes public, resolve the error and rerun only the failed job. Leave the protected tag intact.
 - If only the public checks failed, inspect the latest release and run the following read-only check with the released version.
 
 ```sh
-GITHUB_REPOSITORY=hunvreus/classy GITHUB_REF_NAME=v0.1.10 python3 -B scripts/release/publish.py --check
+GITHUB_REPOSITORY=hunvreus/classy GITHUB_REF_NAME="v$(node -p "require('./package.json').version")" python3 -B scripts/release/publish.py --check
 ```
 
 ### Sign in GitHub Actions

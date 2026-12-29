@@ -6,6 +6,7 @@ import plistlib
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from assets import INFO
@@ -63,8 +64,32 @@ def verify(zipfile, product, team):
     with tempfile.TemporaryDirectory() as folder:
         run("ditto", "-x", "-k", zipfile, folder)
         app = Path(folder) / f"Classy {product}.app"
+        for entry in (app, *app.rglob("*")):
+            mode = entry.stat().st_mode
+            if not mode & 0o004 or (entry.is_dir() or mode & 0o100) and not mode & 0o001:
+                raise ValueError(f"App is not accessible to other users: {entry.relative_to(app)}")
         check_bundle(app, PRODUCTS[product])
         run("bash", "apps/desktop/macos/verify.sh", app, team, env=dict(os.environ, CLASSY_PRODUCT=product.lower()))
+
+
+def export_notarized(archive, export):
+    # An accepted upload can still be processing. Only retry that status.
+    for attempt in range(41):
+        with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
+            try:
+                run("xcodebuild", "-exportNotarizedApp", "-archivePath", archive, "-exportPath", tmp,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            except subprocess.CalledProcessError as error:
+                message = error.output or ""
+                pending = re.search(r"in progress|still processing|being processed|not yet (?:ready|notarized|complete)", message, re.I)
+                if not pending or attempt == 40:
+                    print(message, flush=True)
+                    raise
+            else:
+                Path(tmp).rename(export)
+                return
+        print(f"Waiting for notarization of {archive.stem}", flush=True)
+        time.sleep(30)
 
 
 def sign(source, product, folder, creds):
@@ -75,34 +100,41 @@ def sign(source, product, folder, creds):
     folder.mkdir(parents=True, exist_ok=True)
     result = folder / f"Classy-{product}-macOS-arm64.zip"
     archive = folder / (name + ".xcarchive")
-    app = archive / "Products/Applications" / (name + ".app")
     export = folder / "stapled"
     if not result.exists():
         if not (folder / "submitted").exists():
             if archive.exists():
                 raise SystemExit(f"Unconfirmed submission. Inspect {archive} before retrying")
-            app.parent.mkdir(parents=True)
-            run("ditto", "-x", "-k", source, app.parent)
-            info = check_bundle(app, bundle)
-            run("bash", "apps/desktop/macos/sign.sh", app, bundle, env=dict(
-                os.environ, CLASSY_SIGN_IDENTITY=identity, CLASSY_TEAM_ID=team,
-                CLASSY_APP_PROFILE=str(profiles[bundle]), CLASSY_PROVIDER_PROFILE=str(profiles[bundle + ".drive"])))
-            props = dict(ApplicationPath="Applications/" + app.name, CFBundleIdentifier=bundle,
-                         CFBundleVersion=info["CFBundleVersion"], CFBundleShortVersionString=info["CFBundleShortVersionString"],
-                         Architectures=["arm64"], Team=team, SigningIdentity=identity)
-            (archive / "Info.plist").write_bytes(plistlib.dumps(dict(
-                ArchiveVersion=2, CreationDate=dt.datetime.now(dt.timezone.utc).replace(tzinfo=None),
-                Name=name, SchemeName=name, ApplicationProperties=props)))
-            options = folder / "Submit.plist"
-            options.write_bytes(plistlib.dumps(dict(destination="upload", method="developer-id", teamID=team,
-                signingStyle="automatic", stripSwiftSymbols=False, uploadSymbols=False, manageAppVersionAndBuildNumber=False)))
+            # Reserve the durable archive only once the upload can actually start.
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                staging = Path(tmp) / archive.name
+                app = staging / "Products/Applications" / (name + ".app")
+                app.parent.mkdir(parents=True)
+                run("ditto", "-x", "-k", source, app.parent)
+                info = check_bundle(app, bundle)
+                run("bash", "apps/desktop/macos/sign.sh", app, bundle, env=dict(
+                    os.environ, CLASSY_SIGN_IDENTITY=identity, CLASSY_TEAM_ID=team,
+                    CLASSY_APP_PROFILE=str(profiles[bundle]), CLASSY_PROVIDER_PROFILE=str(profiles[bundle + ".drive"])))
+                props = dict(ApplicationPath="Applications/" + app.name, CFBundleIdentifier=bundle,
+                             CFBundleVersion=info["CFBundleVersion"], CFBundleShortVersionString=info["CFBundleShortVersionString"],
+                             Architectures=["arm64"], Team=team, SigningIdentity=identity)
+                (staging / "Info.plist").write_bytes(plistlib.dumps(dict(
+                    ArchiveVersion=2, CreationDate=dt.datetime.now(dt.timezone.utc).replace(tzinfo=None),
+                    Name=name, SchemeName=name, ApplicationProperties=props)))
+                options = folder / "Submit.plist"
+                options.write_bytes(plistlib.dumps(dict(destination="upload", method="developer-id", teamID=team,
+                    signingStyle="automatic", stripSwiftSymbols=False, uploadSymbols=False, manageAppVersionAndBuildNumber=False)))
+                staging.rename(archive)
             run("xcodebuild", "-exportArchive", "-archivePath", archive, "-exportOptionsPlist", options,
                 "-exportPath", folder / "upload", "-allowProvisioningUpdates")
             (folder / "submitted").touch()
-        if not (export / app.name).exists():
-            run("xcodebuild", "-exportNotarizedApp", "-archivePath", archive, "-exportPath", export)
+        if not export.exists():
+            export_notarized(archive, export)
+        app = export / (name + ".app")
+        # Keep the signing cache private, but the installed app must work for every user.
+        run("chmod", "-R", "a+rX", app)
         pending = folder / "pending.zip"
-        run("ditto", "-c", "-k", "--keepParent", export / app.name, pending)
+        run("ditto", "-c", "-k", "--keepParent", app, pending)
         verify(pending, product, team)
         pending.rename(result)
     else:
