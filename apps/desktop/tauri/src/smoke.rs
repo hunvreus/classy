@@ -94,6 +94,14 @@ fn user_action(view: &Webview, label: &str) -> Result<()> {
     Ok(())
 }
 
+fn close_server_list(controls: &Webview) -> Result<()> {
+    // The dialog mounts before the saved servers and its actions arrive.
+    let done = "[...document.querySelectorAll('[role=dialog] button:enabled')].find(b=>b.textContent==='Done')";
+    wait(controls, done)?;
+    controls.eval(format!("{done}.click()"))?;
+    Ok(())
+}
+
 fn fill(view: &Webview, selector: &str, value: &str) -> Result<()> {
     let selector = json!(selector);
     wait(
@@ -702,8 +710,7 @@ fn exercise(app: &AppHandle) -> Result<()> {
         &controls,
         "document.querySelector('[role=radio][aria-checked=true]')?.getAttribute('aria-label')?.includes('Studio')",
     )?;
-    controls
-        .eval("[...document.querySelectorAll('button')].find(b=>b.textContent==='Done').click()")?;
+    close_server_list(&controls)?;
     wait(&controls, "!document.querySelector('[role=radio]')")?;
     wait(
         &view,
@@ -820,8 +827,7 @@ fn exercise(app: &AppHandle) -> Result<()> {
         &controls,
         "document.querySelector('[role=dialog]') && document.querySelector('[data-sidebar=content]')",
     )?;
-    controls
-        .eval("[...document.querySelectorAll('button')].find(b=>b.textContent==='Done').click()")?;
+    close_server_list(&controls)?;
     wait(
         &controls,
         "!document.querySelector('[role=dialog]') && document.body.innerText.includes('Dropped.md')",

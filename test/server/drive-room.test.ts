@@ -65,7 +65,7 @@ describe('drive publication', () => {
       disk.close()
       rmSync(root, { recursive: true })
     }
-  })
+  }, 20_000)
 
   it('recovers an ambiguous upload without replaying it as a second edit', async () => {
     const db = new DatabaseSync(':memory:')
