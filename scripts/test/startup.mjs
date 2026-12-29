@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { firefox } from 'playwright-core'
+import { verifyNoteSwitch } from './note-switch.mjs'
 import { signedInPage } from './offline.mjs'
 
 // Cap work on a cold page. Wall time varies too much across CI hosts to gate.
@@ -8,6 +9,7 @@ const budgets = {
   onboarding: { bytes: 770_000, scripts: 14 },
   public: { bytes: 535_000, scripts: 6 },
   editor: { bytes: 2_225_000, scripts: 45 },
+  home: { bytes: 2_225_000, scripts: 45 },
 }
 
 async function sample(browser, origin, { name, cookie, path, selector, text, redirect }) {
@@ -47,7 +49,11 @@ async function sample(browser, origin, { name, cookie, path, selector, text, red
     assert.deepEqual(errors, [])
     assert.equal(requests.filter(path => path === '/api/navigation/start').length, 1, 'Expected one session check')
     if (redirect) assert.equal(new URL(page.url()).searchParams.get('redirect'), redirect)
-    if (name !== 'editor') {
+    if (cookie) {
+      const redundant = /^\/api\/(user$|navigation\/(default$|workspaces\/))/
+      assert.deepEqual(requests.filter(path => redundant.test(path)), [], name + ' repeated a startup lookup')
+    }
+    if (name !== 'editor' && name !== 'home') {
       const workspace = /^\/api\/(collab|workspaces|navigation\/landing)(\/|$)/
       const code = /^\/assets\/(workspace-layout|note-content)-/
       assert.deepEqual(requests.filter(path => workspace.test(path) || code.test(path)), [], name + ' loaded the workspace')
@@ -159,6 +165,12 @@ async function verifyRecovery(browser, origin, newcomer) {
       window.classyLocal = async () => {}
       window.classySignedOut = async () => { window.signedOut = true }
     })
+    // An older server or a transient failure can omit the optional hints.
+    await page.route('**/api/navigation/start', async route => {
+      const response = await route.fetch()
+      const { user } = await response.json()
+      await route.fulfill({ response, json: { user } })
+    })
     // Exhaust the initial profile request and its retry. The provider can still recover.
     await page.route('**/api/user', route => route.fulfill({ status: 503, json: {} }), { times: 2 })
     await page.route('**/assets/client-*.js', route => route.abort())
@@ -172,7 +184,7 @@ async function verifyRecovery(browser, origin, newcomer) {
   }
 }
 
-export async function benchmarkStartup({ origin, req, owner, newcomer, workspace, until }) {
+export async function benchmarkStartup({ origin, req, owner, newcomer, workspace, until, connect }) {
   const runs = Number(process.env.CLASSY_STARTUP_RUNS ?? 30)
   assert.ok(Number.isSafeInteger(runs) && runs > 0)
   await req(owner, 'onboarding', { action: 'complete' })
@@ -187,11 +199,19 @@ export async function benchmarkStartup({ origin, req, owner, newcomer, workspace
     action: 'edit', op: 'startup', base: rev, text: '# ' + text + '\n\n' + 'Sample paragraph.\n\n'.repeat(50),
   })
   await req(owner, notes + '/' + id + '/shares', { accessLevel: 'view' }, 'PATCH')
+  await req(owner, 'navigation/visits', { workspaceId: workspace, resourceId: id, resourceType: 'note' }, 'POST', 204)
   const path = '/' + handle + '/notes/' + id
+  const initial = await fetch(origin + '/api/navigation/start', { headers: { cookie: owner, 'X-Classy-Start': 'home' } })
+  assert.equal(initial.status, 200)
+  const { profile, landing, ...session } = await initial.json()
+  assert.deepEqual(profile, await req(owner, 'user'))
+  assert.deepEqual(landing, await req(owner, 'navigation/default'))
+  assert.deepEqual(session, await req(owner, 'navigation/session'))
   const scenarios = [
     { name: 'login', path: '/', selector: '[data-sign-in-form] input[type=email]:enabled' },
     { name: 'onboarding', path: '/', cookie: newcomer, selector: '#onboarding-name:enabled', redirect },
     { name: 'public', path, selector: 'article', text },
+    { name: 'home', path: '/', cookie: owner, selector: '.cm-content[contenteditable=true]', text },
     { name: 'editor', path, cookie: owner, selector: '.cm-content[contenteditable=true]', text },
   ]
   const browser = await firefox.launch()
@@ -210,6 +230,7 @@ export async function benchmarkStartup({ origin, req, owner, newcomer, workspace
     const other = await req(owner, 'workspaces', { name: 'Another workspace' }, 'POST', 201)
     await verifyEditor(browser, { origin, owner, path, name, other: other.name, text, until, head: () => req(owner, sync + '/head') })
     await verifyRecovery(browser, origin, newcomer)
+    await verifyNoteSwitch(browser, { origin, owner, workspace, handle, req, until, connect })
   } finally {
     await browser.close()
   }

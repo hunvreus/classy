@@ -4,6 +4,15 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Signed-in home and note links load the profile and destination together. New notes can open for editing as soon as creation finishes.
+
+### Fixed
+
+- Returning to a recently edited note can reuse the live connection after a fresh permission check, avoiding a second save and reconnect.
+- Inline images share a download with offline storage. Unchanged images can reopen without transferring the file again.
+
 ## [0.1.11] - 2026-12-29
 
 ### Changed

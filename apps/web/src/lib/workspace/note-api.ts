@@ -1,4 +1,6 @@
 import type { Note, NoteHistoryVersion, WorkspaceUser } from '@/lib/workspace/types'
+import type { CollabSession } from '@/lib/collab/api'
+import { accountId } from '@/lib/offline/storage'
 import { fetchJson } from '@/lib/http'
 
 export type NoteActivityEvent = {
@@ -54,9 +56,10 @@ export type NoteRefs = {
 }
 
 export function createNote(workspaceId: string, parentFolderId: string | null) {
-  return fetchJson<Note>(`/api/workspaces/${workspaceId}/notes`, {
-    body: JSON.stringify({ parentFolderId }),
-    headers: { 'Content-Type': 'application/json' },
+  const owner = accountId()
+  return fetchJson<Note & { session?: CollabSession }>(`/api/workspaces/${workspaceId}/notes`, {
+    body: JSON.stringify({ parentFolderId, includeSession: !!owner }),
+    headers: { 'Content-Type': 'application/json', ...(owner && { 'X-Classy-Account': owner }) },
     method: 'POST',
   })
 }

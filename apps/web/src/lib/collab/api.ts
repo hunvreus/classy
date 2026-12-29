@@ -37,12 +37,14 @@ type OpeningSession = { started: number; userId: string; session: CollabSession 
 
 // Hand off only the session requested for this navigation. Workspace events,
 // edits and editor disposal already evict the corresponding query.
-export function prepareCollabSession(client: QueryClient, noteId: string, userId: string) {
-  const started = Date.now()
+export function prepareCollabSession(
+  client: QueryClient, noteId: string, userId: string, created?: Pick<OpeningSession, 'session' | 'started'>,
+) {
+  const started = created?.started ?? Date.now()
   return client.prefetchQuery({
     queryKey: queryKeys.collabSession(noteId),
     queryFn: async ({ signal }): Promise<OpeningSession> => ({
-      started, userId, session: await fetchCollabSession(noteId, userId, signal),
+      started, userId, session: created?.session ?? await fetchCollabSession(noteId, userId, signal),
     }),
     retry: false,
     staleTime: 0,

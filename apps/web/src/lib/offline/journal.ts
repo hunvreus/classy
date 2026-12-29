@@ -83,7 +83,7 @@ export function createJournal(user: string, note: string, workspace: string, ini
   let lastOp: string | undefined
   const cache = (text: string) => void remember(noteTextPath(note), text, user).catch(() => undefined)
   cache(initial)
-  return (text: string, update?: Uint8Array): 'saved' | 'skipped' | JournalFailure => {
+  function record(text: string, update?: Uint8Array): 'saved' | 'skipped' | JournalFailure {
     // A missing update (especially a delete) can make a valid later Yjs
     // delta incomplete. Fall back to the full text until it is acknowledged.
     if (gap && !update) return 'skipped'
@@ -113,6 +113,17 @@ export function createJournal(user: string, note: string, workspace: string, ini
       return 'storage'
     }
   }
+
+  function ownsDraft() {
+    try {
+      const draft = read(user, note)
+      return !draft || Boolean(writer && draft.writer === writer && draft.op === lastOp &&
+        !draft.pending && !draft.attachments?.length && !draft.text.includes('<!-- classy-upload:'))
+    } catch {
+      return false
+    }
+  }
+  return Object.assign(record, { ownsDraft })
 }
 
 export async function finish(user: string, note: string, draft: Draft, text: string) {

@@ -5,7 +5,9 @@ import { flushDocState } from '@/server/collab/state'
 import { loadYjs } from '@/server/collab/snapshot'
 import { userVersionActor } from '@/server/workspace/history'
 
+import { makeSignature } from 'better-auth/crypto'
 import { getAuth } from '@/lib/auth'
+import { requireSession } from '@/server/api'
 import { personalWorkspace } from '@/server/workspace/personal'
 import { updateProfileForUser } from '@/server/profile/service'
 import { db } from '@/db'
@@ -87,6 +89,19 @@ describeDb('admin service database integration', () => {
       reason: 'abuse report',
       targetType: 'user',
     })
+  })
+
+  it('reads suspension on the fresh session join and revokes a surviving session', async () => {
+    const owner = await insertUser()
+    const { internalAdapter, authCookies, secret } = await getAuth().$context
+    const current = await internalAdapter.createSession(owner.id)
+    const signed = current.token + '.' + await makeSignature(current.token, secret)
+    const headers = new Headers({ cookie: authCookies.sessionToken.name + '=' + encodeURIComponent(signed) })
+    expect((await requireSession(headers)).user.suspendedAt).toBeNull()
+    await db.update(user).set({ suspendedAt: new Date() }).where(eq(user.id, owner.id))
+    await expect(requireSession(headers)).rejects.toMatchObject({ status: 403 })
+    expect(await db.query.session.findFirst({ where: eq(session.userId, owner.id) })).toBeUndefined()
+    await expect(requireSession(headers)).rejects.toMatchObject({ status: 401 })
   })
 
   it('does not create a new session or personal workspace for a suspended account', async () => {

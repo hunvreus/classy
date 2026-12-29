@@ -167,7 +167,7 @@ async function exercise(worker, port) {
     const b = await login('bob@classy.test')
     const workspace = (await req(a, 'workspaces')).workspaces[0].id
     if (process.argv.includes('--startup-only')) {
-      return await benchmarkStartup({ origin, req, owner: a, newcomer: b, workspace, until })
+      return await benchmarkStartup({ origin, req, owner: a, newcomer: b, workspace, until, connect })
     }
     if (process.argv.includes('--editor-only')) {
       assert.ok(!worker && process.env.CLASSY_TAURI_TEST)

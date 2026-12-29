@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../fixtures/editor'
 import { Text } from '@codemirror/state'
 import { loadHints, saveHints } from '@/lib/editor/property-hints'
 import { act, fireEvent, renderHook, waitFor } from '@testing-library/react'

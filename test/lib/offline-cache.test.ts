@@ -3,6 +3,7 @@ import { webcrypto } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { cached, cacheOpenedNote, forgetDenied, refreshMedia, remember } from '@/lib/offline/cache'
+import { noteImages } from '@/lib/offline/images'
 import type { Note } from '@/lib/workspace/types'
 
 const session = '/api/navigation/session'
@@ -177,4 +178,89 @@ it('drops revoked session data on a media request without discarding unsynced dr
   expect(stores.has('classy-active-media')).toBe(false)
   expect(localStorage.getItem('classy-offline-account')).toBeNull()
   expect(localStorage.getItem('classy-draft-alice:pending')).toBe('unsynced')
+})
+
+const image = { id: 'shared', label: 'Picture.png', path: 'Picture.png', url: media, contentType: 'image/png', updatedAt: 'first' }
+
+it('downloads an authorized image once per version for preview and offline storage', async () => {
+  await openNote('first')
+  let file = image
+  const download = vi.fn(async () => new Response(file.updatedAt, { headers: { 'Content-Type': 'image/png' } }))
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+    if (url === media) {
+      expect(init.headers).toMatchObject({ 'X-Classy-Account': 'alice' })
+      return download()
+    }
+    return Promise.resolve(Response.json({ outbound: [{ target: { type: 'file', id: 'shared' } }] }))
+  })
+  const images = noteImages('alice', 'space', () => [file])
+  const refresh = () => refreshMedia('alice', { id: 'first', workspaceId: 'space' }, false, images)
+  const read = () => stores.get('classy-active-media')?.get(media)?.clone().text()
+  const [preview] = await Promise.all([images.preview(file), refresh()])
+  expect(await preview?.text()).toBe('first')
+  expect(await read()).toBe('first')
+  expect(await images.preview(file)).toBe(preview)
+  expect(download).toHaveBeenCalledTimes(1)
+  file = { ...file, updatedAt: 'updated' }
+  await refresh()
+  expect(await (await images.preview(file))?.text()).toBe('updated')
+  expect(await read()).toBe('updated')
+  expect(download).toHaveBeenCalledTimes(2)
+  download.mockResolvedValueOnce(new Response(null, { status: 403 }))
+  const reopened = noteImages('alice', 'space', () => [file])
+  await refreshMedia('alice', { id: 'first', workspaceId: 'space' }, false, reopened)
+  expect(await read()).toBeUndefined()
+  expect(download).toHaveBeenCalledTimes(3)
+})
+
+it('keeps external images, active content and other accounts out of shared image downloads', async () => {
+  const images = noteImages('alice', 'space', () => [image])
+  expect(images.preview({ ...image, url: 'https://outside.invalid/logo.png' })).toBeUndefined()
+  expect(images.preview({ ...image, contentType: 'image/svg+xml' })).toBeUndefined()
+  expect(images.preview({ ...image, url: '/api/workspaces/other/files/shared/content' })).toBeUndefined()
+  expect(fetch).not.toHaveBeenCalled()
+  vi.mocked(fetch).mockResolvedValueOnce(new Response('<svg/>', { headers: { 'Content-Type': 'image/svg+xml' } }))
+  await expect(images.preview(image)).rejects.toThrow('Unexpected image type')
+  vi.mocked(fetch).mockResolvedValueOnce(new Response('image', { headers: { 'Content-Type': 'image/png' } }))
+  const pending = images.preview(image)
+  localStorage.setItem('classy-offline-account', 'bob')
+  await expect(pending).rejects.toThrow('Account changed')
+  await expect(images.preview(image)).rejects.toThrow('Account changed')
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it('lets the service worker serve a cached image offline without a conditional request', async () => {
+  await openNote('first')
+  const cache = await caches.open('classy-active-media')
+  const saved = new Response('saved', { headers: { ETag: '"first"', 'Content-Type': 'image/png' } })
+  await cache.put(media, saved.clone())
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+  try {
+    vi.mocked(fetch).mockResolvedValueOnce(saved)
+    const blob = await noteImages('alice', 'space', () => [image]).preview(image)
+    expect(await blob?.text()).toBe('saved')
+    expect(fetch).toHaveBeenLastCalledWith(media, expect.objectContaining({
+      headers: { 'X-Classy-Account': 'alice' },
+    }))
+  } finally {
+    online.mockRestore()
+  }
+})
+
+it('uses offline bytes for a matching revalidation only and never masks a denial', async () => {
+  await openNote('first')
+  const cache = await caches.open('classy-active-media')
+  const etag = '"version-one"'
+  await cache.put(media, new Response('saved', { headers: { ETag: etag, 'Content-Type': 'image/png' } }))
+  const preview = () => noteImages('alice', 'space', () => [image]).preview(image)
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 304, headers: { ETag: etag } }))
+  expect(await (await preview())?.text()).toBe('saved')
+  expect(fetch).toHaveBeenCalledWith(media, expect.objectContaining({
+    headers: { 'If-None-Match': etag, 'X-Classy-Account': 'alice' },
+  }))
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 304, headers: { ETag: '"other"' } }))
+  await expect(preview()).rejects.toThrow('Image unavailable')
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 403 }))
+  await expect(preview()).rejects.toThrow('Image unavailable')
+  expect(await cache.match(media)).toBeUndefined()
 })

@@ -11,7 +11,7 @@ export const Route = createFileRoute('/_protected/')({
   validateSearch: landingSearch,
   beforeLoad: async ({ context, search }) => {
     const [data, profile] = await Promise.all([
-      timePerf('workspace.root.default-route', undefined, getDefaultWorkspaceRoute),
+      context.landing ?? timePerf('workspace.root.default-route', undefined, getDefaultWorkspaceRoute),
       context.queryClient.ensureQueryData({ queryKey: queryKeys.profile(), queryFn: loadProfile }),
     ])
     if (data.target) writeRouteWorkspace(data.target.handle, data.target)

@@ -11,6 +11,9 @@ import { prepareCollabSession } from '@/lib/collab/api'
 import { pendingEdits } from '@/lib/collab/checkpoint'
 import { queryKeys } from '@/lib/query'
 import { draft } from '@/lib/editor/property-session'
+import { RecentWriters } from '@/features/workspace/editor/writer-scope'
+import type { WriterScope } from '@/lib/collab/writer'
+import { clearOffline } from '@/lib/offline/cache'
 import { WorkspaceEditor } from '@/features/workspace/editor'
 import { defaultEditorPreferences as preferences } from '@/lib/user/config'
 import { toast } from 'sonner'
@@ -39,7 +42,7 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
-function setup(locked = false, client = new QueryClient()) {
+function setup(locked = false, client = new QueryClient(), scope: WriterScope | null = null) {
   const view = createRef<EditorView>()
   const props: ComponentProps<typeof WorkspaceEditor> = {
     view, user, preferences, previews: preferences.previews, linkFormat: { path: 'shortest', syntax: 'markdown' },
@@ -59,11 +62,82 @@ function setup(locked = false, client = new QueryClient()) {
     onSaveCommentDraft: vi.fn(), onSelectCommentThread: vi.fn(), onSendCommentReply: vi.fn(), onScrollChange: vi.fn(),
   }
   const show = (props: ComponentProps<typeof WorkspaceEditor>) =>
-    <QueryClientProvider client={client}><WorkspaceEditor {...props}/></QueryClientProvider>
+    <QueryClientProvider client={client}><RecentWriters.Provider value={scope}><WorkspaceEditor {...props}/></RecentWriters.Provider></QueryClientProvider>
   const { unmount, rerender } = render(show(props))
   return { client, unmount, view, props, update: (changes: Partial<typeof props>) => rerender(show({ ...props, ...changes })) }
 }
 const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+function firstSocket() {
+  const provider = connect.mock.contexts[0]
+  if (!(provider instanceof WebsocketProvider)) throw new Error('Missing WebSocket provider')
+  return provider
+}
+
+function liveScope() {
+  const scope: WriterScope = { active: true, entries: new Map() }
+  connect.mockImplementation(function (this: WebsocketProvider) {
+    this.shouldConnect = true
+    this.wsconnected = true
+    this.wsLastMessageReceived = Date.now()
+    this.emit('status', [{ status: 'connected' }])
+  })
+  return scope
+}
+
+it('hides idle presence, renews credentials on return and expires the previous writer', async () => {
+  const scope = liveScope()
+  const initialState = 'AAA'
+  send.mockResolvedValueOnce(Response.json({ ...writable, initialState }))
+    .mockResolvedValueOnce(Response.json({ ...writable, initialState, token: 'renewed' }))
+  const first = setup(false, undefined, scope)
+  await advance()
+  const provider = firstSocket()
+  expect(provider.awareness.getLocalState()?.user).toBeTruthy()
+  first.unmount()
+  expect(provider.awareness.getLocalState()).toBeNull()
+  expect(scope.entries.size).toBe(1)
+  const second = setup(false, undefined, scope)
+  await advance()
+  expect(scope.entries.size).toBe(0)
+  expect(provider.params.token).toBe('renewed')
+  expect(provider.awareness.getLocalState()?.user).toBeTruthy()
+  expect(connect).toHaveBeenCalledOnce()
+  second.unmount()
+  await advance(8000)
+  expect(provider.shouldConnect).toBe(false)
+  expect(scope.entries.size).toBe(0)
+})
+
+it.each(['offline', 'pagehide', 'logout', 'disconnect', 'locked', 'replaced', 'denied'])(
+  'discards the previous writer on %s', async reason => {
+    const scope = liveScope()
+    send.mockResolvedValueOnce(Response.json({ ...writable, initialState: 'AAA' }))
+    const first = setup(false, undefined, scope)
+    await advance()
+    const provider = firstSocket()
+    first.unmount()
+    expect(scope.entries.size).toBe(1)
+    if (reason === 'offline' || reason === 'pagehide') window.dispatchEvent(new Event(reason))
+    if (reason === 'logout') await clearOffline()
+    if (reason === 'disconnect') provider.emit('connection-close', [new CloseEvent('close', { code: 4403 }), provider])
+    if (reason === 'locked' || reason === 'replaced' || reason === 'denied') {
+      const replacement = new Y.Doc()
+      replacement.getText('content').insert(0, 'new head')
+      const initialState = Buffer.from(Y.encodeStateAsUpdate(replacement)).toString('base64url')
+      replacement.destroy()
+      send.mockResolvedValueOnce(reason === 'denied' ? Response.json({}, { status: 403 })
+        : Response.json({ ...writable, locked: reason === 'locked', initialState }))
+      const { view } = setup(false, undefined, scope)
+      await advance()
+      expect(view.current!.state.readOnly).toBe(reason !== 'replaced')
+      if (reason !== 'denied') expect(view.current!.state.doc.toString()).toBe('new head')
+      scope.active = false
+    }
+    expect(provider.shouldConnect).toBe(false)
+    expect(scope.entries.size).toBe(0)
+  },
+)
 
 it('opens a prepared session once and keeps the preview from replacing the live document', async () => {
   const client = new QueryClient()
@@ -131,7 +205,7 @@ it('waits for the existing socket during transient backoff and checks the saved 
   send.mockImplementation(async () => Response.json(writable))
   const { view } = setup()
   await advance()
-  const socket = connect.mock.contexts[0] as WebsocketProvider
+  const socket = firstSocket()
   act(() => {
     socket.emit('status', [{ status: 'disconnected' }])
     view.current!.dispatch({ changes: { from: 0, insert: 'pending' } })
@@ -224,7 +298,7 @@ it('keeps the unsaved copy locked in view if storage fails before an access rech
   send.mockImplementation(async () => Response.json(writable))
   const { view } = setup()
   await advance()
-  const socket = connect.mock.contexts[0] as WebsocketProvider
+  const socket = firstSocket()
   const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage full') })
   try {
     act(() => {

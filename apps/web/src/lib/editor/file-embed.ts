@@ -17,6 +17,7 @@ const embedActions = [
 
 export const hoverImage = StateEffect.define<TargetRange | null>()
 
+export const loadImage = Facet.define<(file: EmbedTarget) => Promise<Blob> | undefined>()
 export const resolveImage = Facet.define<(href: string) => EmbedTarget | undefined>()
 
 // CodeMirror can retain a DOM node while replacing its WidgetType instance.
@@ -99,9 +100,10 @@ export class FileEmbed extends WidgetType {
         image.onerror = showFallback
         wrapper.append(image)
         wrapper.setAttribute('aria-label', 'Select image ' + (this.alt || file.label))
-        if (file.local) {
+        const load = file.local ? file.local.load() : view.state.facet(loadImage)[0]?.(file)
+        if (load) {
           const signal = beginLoad(wrapper)
-          void file.local.load().then(blob => {
+          void load.then(blob => {
             if (signal.aborted) return
             const url = URL.createObjectURL(blob)
             signal.addEventListener('abort', () => URL.revokeObjectURL(url), { once: true })

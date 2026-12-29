@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
 
 import { db, closeDatabase } from '@/db'
-import { files, folders, notes, noteVersions } from '@/db/app-schema'
+import { files, folders, notes, noteStates, noteVersions } from '@/db/app-schema'
 import { pathForStorageKey } from '@/server/files/storage'
 import {
   deleteFileForUser,
@@ -102,6 +102,8 @@ describeDb('workspace resource database contracts', () => {
     expect(note1).toMatchObject({ name: 'Untitled', parentFolderId: null })
     expect(note2).toMatchObject({ name: 'Untitled 1', parentFolderId: null })
 
+    const checkpoint = await db.query.noteStates.findFirst({ where: eq(noteStates.noteId, note1.id) })
+    expect(checkpoint?.ydoc.byteLength).toBeGreaterThan(0)
     const versions = await db.query.noteVersions.findMany({
       where: eq(noteVersions.noteId, note1.id),
       orderBy: (table, { asc }) => [asc(table.number)],

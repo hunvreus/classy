@@ -1,13 +1,15 @@
 import type * as Y from 'yjs'
+import type { NoteImages } from '@/lib/offline/images'
 import { cacheOpenedNote, refreshMedia } from '@/lib/offline/cache'
 import { acknowledge, createJournal, type JournalFailure } from '@/lib/offline/journal'
 import { protectPendingWork } from '@/lib/pending-work'
 import type { Note } from '@/lib/workspace/types'
 import type { CollabSession } from './api'
 
-export function cacheSession(note: Note, session: CollabSession, userId: string, signal: AbortSignal, full: () => void) {
+export function cacheSession(note: Note, session: CollabSession, userId: string, signal: AbortSignal, full: () => void,
+  images: NoteImages, text?: string) {
   if (session.offline) return
-  void cacheOpenedNote(note, session, userId).catch(error => {
+  void cacheOpenedNote(note, session, userId, images, text).catch(error => {
     if (!signal.aborted && error instanceof DOMException && error.name === 'QuotaExceededError') full()
   })
 }
@@ -61,6 +63,7 @@ export function observeNote(doc: Y.Doc, note: Note, userId: string, signal: Abor
   }, { once: true })
   return {
     pending: () => !!release,
+    ownsDraft: journal.ownsDraft,
     connected(value: boolean) {
       online = value
       schedule()

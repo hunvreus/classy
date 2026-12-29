@@ -2,7 +2,7 @@ import { inList } from '@/db/lists'
 import { and, eq, getTableColumns, or, sql } from 'drizzle-orm'
 
 import { db } from '@/db'
-import { folders, members, notes, shares, workspaces } from '@/db/app-schema'
+import { folders, members, notes, noteStates, shares, workspaces } from '@/db/app-schema'
 import {
   hasRequiredAccess,
   isAccessLevel,
@@ -166,6 +166,14 @@ export async function requireNotePermission(
 ) {
   const [row] = await noteAccessQuery(userId, noteId, options, noteFields)
   return authorizeNote(userId, row, level, options)
+}
+
+// A collaboration open needs the checkpoint, never the Markdown projection.
+// Read it with the permission row without adding a blob to other checks.
+export async function requireNoteCheckpoint(userId: string, noteId: string) {
+  const [row] = await noteAccessQuery(userId, noteId, {}, { ...noteFields, checkpoint: noteStates.ydoc })
+    .leftJoin(noteStates, eq(notes.id, noteStates.noteId))
+  return authorizeNote(userId, row, 'view', {})
 }
 
 function noteAccessQuery<Fields extends typeof noteFields>(

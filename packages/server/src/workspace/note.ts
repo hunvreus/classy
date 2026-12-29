@@ -2,11 +2,12 @@ import { noteShortestAliases } from '@classy/contracts/workspace-links'
 import { eq } from 'drizzle-orm'
 
 import { db } from '@/db'
-import { notes, type EventData } from '@/db/app-schema'
+import { notes, noteStates, type EventData } from '@/db/app-schema'
 import { user } from '@/db/auth-schema'
 import { actingUserRef as userActorRef } from '@/server/actors'
 import { ApiError } from '@/server/api-error'
 import { checkpointCollabNotes, invalidateCollabResourceAccess } from '@/server/collab/invalidation'
+import { initialDocState } from '@/server/collab/snapshot'
 import { writeNoteDocContent } from '@/server/collab/state'
 import { retryUniqueName, runUniqueMutation } from '@/server/db-errors'
 import { recordEvent, type ActivityEvent } from '@/server/events/service'
@@ -65,6 +66,9 @@ export async function createNoteForUser(userId: string, parentFolderId: string |
     const note = await insertNewNote(tx, {
       workspaceId, parentFolderId, id: crypto.randomUUID(), name, content: defaultNote.content,
     }, userActorRef(userId), 'create')
+    await tx.insert(noteStates).values({
+      noteId: note.id, updatedAt: note.updatedAt, ydoc: await initialDocState(note.content),
+    })
     return { note, ...access }
   }))
   await publishCreation(userId, note)

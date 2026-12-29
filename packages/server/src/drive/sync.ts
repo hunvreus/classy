@@ -8,9 +8,8 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { db } from '@/db'
 import { apiTokens } from '@/db/auth-schema'
-import { getAuth } from '@/lib/auth'
 import { assertUserActive } from '@/server/admin/service'
-import { ApiError, assertExpectedAccount, handleApiError, parseJsonBody } from '@/server/api'
+import { activeSession, ApiError, handleApiError, parseJsonBody } from '@/server/api'
 import { writeNoteDocContent } from '@/server/collab/state'
 import { invalidateWorkspaceEntries } from '@/server/workspace/events'
 import { userVersionActor } from '@/server/workspace/history'
@@ -30,10 +29,8 @@ async function account(request: Request) {
   if (request.method !== 'GET' && request.headers.get('origin') !== new URL(process.env.BETTER_AUTH_URL ?? 'http://localhost:3000').origin) {
     throw new ApiError(403, 'Invalid origin')
   }
-  const session = await getAuth().api.getSession({ headers: request.headers })
+  const session = await activeSession(request.headers)
   if (!session) throw new ApiError(401, 'Sign in required')
-  assertExpectedAccount(request.headers, session.user.id)
-  await assertUserActive(session.user.id)
   return session.user.id
 }
 
@@ -190,8 +187,11 @@ export function createSyncApi(disk: Disk, liveText: LiveText, rewrite?: Rewrite)
   async function open(c: Context) {
     const file = id.parse(c.req.param('file'))
     if (!c.req.raw.headers.has('Authorization')) {
-      const actor = 'web:' + await account(c.req.raw)
-      await access(file, actor)
+      // account already checked suspension. The projection still rechecks
+      // both suspension and permissions after waiting for the room queue.
+      const userId = await account(c.req.raw)
+      await requireNoteAccess(userId, file, 'edit')
+      const actor = 'web:' + userId
       return { actor, room: disk.room(file, projection(file, liveText, rewrite)) }
     }
     const device = await syncDevice(c.req.header('Authorization'))

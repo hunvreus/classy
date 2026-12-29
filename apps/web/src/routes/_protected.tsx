@@ -9,7 +9,7 @@ import { loadPublicNote } from '@/lib/workspace/functions'
 import { loadProfile } from '@/lib/profile/api'
 import { queryKeys } from '@/lib/query'
 import { markPerf, timePerf } from '@/lib/perf'
-import { readRouteSession, writeRouteSession } from '@/lib/route-guard-cache'
+import { readRouteSession, writeRouteSession, writeRouteWorkspace } from '@/lib/route-guard-cache'
 
 export const Route = createFileRoute('/_protected')({
   // Public notes render here without loading the signed-in workspace.
@@ -21,9 +21,9 @@ export const Route = createFileRoute('/_protected')({
       return { session: cachedSession, publicNote: null }
     }
 
-    const session = await timePerf('route.protected.session', { pathname: location.pathname }, context.access)
+    const access = await timePerf('route.protected.session', { pathname: location.pathname }, context.access)
 
-    if ('methods' in session) {
+    if ('methods' in access) {
       const note = await loadPublicNote(location.pathname)
       if (note) return { session: null, publicNote: { note, redirect: location.href } }
       throw redirect({
@@ -34,9 +34,13 @@ export const Route = createFileRoute('/_protected')({
       })
     }
 
+    const { user, workspace, landing, profile } = access
+    const session = { user }
     writeRouteSession(session)
-    void context.queryClient.prefetchQuery({ queryKey: queryKeys.profile(), queryFn: loadProfile })
-    return { session, publicNote: null }
+    if (workspace) writeRouteWorkspace(workspace.requested, workspace.target)
+    if (profile?.id === user.id) context.queryClient.setQueryData(queryKeys.profile(), profile)
+    else void context.queryClient.prefetchQuery({ queryKey: queryKeys.profile(), queryFn: loadProfile })
+    return { session, publicNote: null, landing }
   },
   component: ProtectedLayout,
   errorComponent: ErrorPage,

@@ -1,4 +1,9 @@
 export const authUserAdditionalFields = {
+  suspendedAt: {
+    type: 'date',
+    required: false,
+    input: false,
+  },
   handle: {
     type: 'string',
     required: false,

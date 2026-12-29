@@ -1,3 +1,4 @@
+export const accountCleared = 'classy-account-cleared'
 export const accountKey = 'classy-offline-account'
 export const recentKey = (owner: string) => 'classy-recent-' + owner
 export const draftKey = (owner: string, note = '') => 'classy-draft-' + owner + ':' + note

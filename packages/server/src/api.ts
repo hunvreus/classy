@@ -11,18 +11,21 @@ export function assertExpectedAccount(headers: Headers, userId: string) {
   if (expected && expected !== userId) throw new ApiError(403, 'Account changed', undefined, 'account_changed')
 }
 
+export async function activeSession(headers: Headers) {
+  // A joined, uncached lookup already read the user. Only an explicit null
+  // confirms active status. Missing fields and suspensions still go through
+  // the database check, which also revokes any remaining sessions.
+  const session = await getAuth().api.getSession({ headers, query: { disableCookieCache: true } })
+  if (!session) return null
+  assertExpectedAccount(headers, session.user.id)
+  if (session.user.suspendedAt !== null) await assertUserActive(session.user.id)
+  return session
+}
+
 export async function requireSession(headers: Headers) {
   if (headers.has('authorization')) throw new ApiError(403, 'A browser session is required')
-  const session = await getAuth().api.getSession({
-    headers,
-  })
-
-  if (!session) {
-    throw new ApiError(401, 'Unauthorized')
-  }
-
-  assertExpectedAccount(headers, session.user.id)
-  await assertUserActive(session.user.id)
+  const session = await activeSession(headers)
+  if (!session) throw new ApiError(401, 'Unauthorized')
   return session
 }
 

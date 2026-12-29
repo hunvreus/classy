@@ -7,6 +7,7 @@ import { expect, it } from 'vitest'
 import { deployment } from '@/server/deployment'
 import { db } from '@/db'
 import { files, folders, shares, workspaces } from '@/db/app-schema'
+import { newFileKey } from '@/server/files/objects'
 import { pathForStorageKey } from '@/server/files/storage'
 import {
   deleteFileForUser,
@@ -35,6 +36,35 @@ import { describeDb, expectApiError, setupDbTests } from './permissions-helpers'
 
 describeDb('file permission database integration', () => {
   setupDbTests()
+
+  it('validates image access before checking the account and object revision', async () => {
+    const owner = await insertUser()
+    const other = await insertUser()
+    const workspace = await insertWorkspace(owner.id)
+    await insertMember(workspace.id, owner.id, 'owner')
+    const fileId = id('image')
+    const key = newFileKey(workspace.id, fileId)
+    await insertFile(workspace.id, { id: fileId, storageKey: key, createdByUserId: owner.id })
+    await createStoredFile(key)
+    const load = (user: string, tag?: string) => readFileContentForUser(user, workspace.id, fileId, false, tag)
+    const first = await load(owner.id)
+    await new Response(first.stream).arrayBuffer()
+    if (!('etag' in first)) throw new Error('Missing image validator')
+    expect(first.etag).not.toContain(key)
+    expect((await load(owner.id, '"old", W/' + first.etag)).stream).toBeNull()
+    await expect(load(other.id, first.etag)).rejects.toMatchObject({ status: 404 })
+    await insertMember(workspace.id, other.id, 'member')
+    const otherCopy = await load(other.id, first.etag)
+    expect(otherCopy.stream).not.toBeNull()
+    await new Response(otherCopy.stream).arrayBuffer()
+    const next = newFileKey(workspace.id, fileId)
+    await createStoredFile(next)
+    await db.update(files).set({ storageKey: next }).where(eq(files.id, fileId))
+    const updated = await load(owner.id, first.etag)
+    expect(updated.stream).not.toBeNull()
+    await new Response(updated.stream).arrayBuffer()
+    expect(updated).not.toMatchObject({ etag: first.etag })
+  })
 
   it('claims an upload exactly once with transactional capacity checks', async () => {
     const owner = await insertUser()

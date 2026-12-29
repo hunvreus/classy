@@ -417,7 +417,22 @@ describe('file routes', () => {
     expect(response.headers.get('Content-Type')).toBe('image/svg+xml')
     expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
     expect(response.headers.get('X-Request-Id')).toMatch(/^req_[a-f0-9]{32}$/)
-    expect(readFileContentForUserMock).toHaveBeenCalledWith('user_1', 'workspace_1', 'file_1', trash)
+    expect(readFileContentForUserMock).toHaveBeenCalledWith('user_1', 'workspace_1', 'file_1', trash, null)
+  })
+
+  it('returns an empty private response for a revalidated image', async () => {
+    readFileContentForUserMock.mockResolvedValueOnce({
+      contentType: 'image/png', fileName: 'Image.png', etag: '"revision"', stream: null,
+    })
+    const response = await contentHandlers.GET({
+      params: { fileId: 'file_1', workspaceId: 'workspace_1' },
+      request: request('/api/workspaces/workspace_1/files/file_1/content', { headers: { 'If-None-Match': '"revision"' } }),
+    })
+    expect(readFileContentForUserMock).toHaveBeenCalledWith('user_1', 'workspace_1', 'file_1', false, '"revision"')
+    expect(response.status).toBe(304)
+    expect(response.body).toBeNull()
+    expect(response.headers.get('Cache-Control')).toBe('private, no-cache')
+    expect(response.headers.get('ETag')).toBe('"revision"')
   })
 
   it('serves file content for agent requests without requiring a user session', async () => {

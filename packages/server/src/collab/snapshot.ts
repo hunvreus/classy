@@ -81,10 +81,26 @@ async function readSnapshot(reader: Pick<Transaction, 'select'>, noteId: string,
     .leftJoin(noteStates, eq(notes.id, noteStates.noteId))
     .where(eq(notes.id, noteId))
   if (!row) throw new ApiError(404, 'Note not found')
-  const doc = decode(Y, row.stored)
-  if (!doc || !row.stored) return { content: row.content, encoded: null }
+  return readCheckpoint(Y, row.stored) ?? { content: row.content, encoded: null }
+}
+
+function readCheckpoint(Y: typeof Yjs, stored: Buffer | null) {
+  if (!stored) return
+  const doc = decode(Y, stored)
+  if (!doc) return
   try {
-    return { content: doc.getText('content').toString(), encoded: row.stored }
+    return { content: doc.getText('content').toString(), encoded: stored }
+  } finally {
+    doc.destroy()
+  }
+}
+
+export async function initialDocState(content: string) {
+  const Y = await loadYjs()
+  const doc = new Y.Doc()
+  try {
+    doc.getText('content').insert(0, content)
+    return Buffer.from(Y.encodeStateAsUpdate(doc))
   } finally {
     doc.destroy()
   }
@@ -94,12 +110,12 @@ export async function loadOrCreateDocState(noteId: string) {
   return (await loadOrCreateSnapshot(noteId)).encoded
 }
 
-export async function loadOrCreateSnapshot(noteId: string) {
+export async function loadOrCreateSnapshot(noteId: string, checkpoint?: Buffer | null) {
   const Y = await loadYjs()
   // A valid shared document is authoritative even if the Markdown projection
   // is behind. Only missing or undecodable snapshots can be bootstrapped.
-  const snapshot = await readSnapshot(db, noteId, Y)
-  if (snapshot.encoded) return snapshot
+  const snapshot = checkpoint === undefined ? await readSnapshot(db, noteId, Y) : readCheckpoint(Y, checkpoint)
+  if (snapshot?.encoded) return snapshot
 
   const workspace = noteWorkspace(noteId)
   const basis = sql`select json_array(
@@ -109,10 +125,7 @@ export async function loadOrCreateSnapshot(noteId: string) {
   return transactionAt(basis, async tx => {
     const current = await readSnapshot(tx, noteId, Y)
     if (current.encoded) return current
-    const fresh = new Y.Doc()
-    fresh.getText('content').insert(0, current.content)
-    const ydoc = Buffer.from(Y.encodeStateAsUpdate(fresh))
-    fresh.destroy()
+    const ydoc = await initialDocState(current.content)
     const updatedAt = new Date().toISOString()
     await tx.insert(noteStates).values({ noteId, ydoc, updatedAt })
       .onConflictDoUpdate({ target: noteStates.noteId, set: { ydoc, updatedAt } })

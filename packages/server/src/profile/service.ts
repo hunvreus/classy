@@ -1,3 +1,4 @@
+import type { RouteSession } from '@classy/contracts/navigation'
 import { eq } from 'drizzle-orm'
 
 import { db } from '@/db'
@@ -34,12 +35,15 @@ export async function getProfileForUser(userId: string) {
     throw new ApiError(404, 'User not found')
   }
 
-  const identities = await getIdentities(userId, profile.email)
+  return profileFromUser(profile, profile.config)
+}
 
+// The uncached session join already contains these fields during startup.
+export async function profileFromUser({ id, name, email, handle, image }: RouteSession['user'], config: UserConfig) {
   return {
-    ...profile,
-    config: normalizeUserConfig(profile.config),
-    identities,
+    id, name, email, handle, image,
+    config: normalizeUserConfig(config),
+    identities: await getIdentities(id, email),
   }
 }
 

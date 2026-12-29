@@ -63,6 +63,24 @@ describe('Hono application', () => {
     expect(await start.json()).toEqual({ methods: { email: true, github: false, google: false } })
   })
 
+  it('uses an explicit active flag only from a fresh session lookup', async () => {
+    vi.mocked(assertUserActive).mockClear()
+    const user = { id: 'u', name: 'Ada', email: 'ada@example.com', image: null, handle: 'ada' }
+    const active = {
+      user: { ...user, createdAt: new Date(), updatedAt: new Date(), emailVerified: true, suspendedAt: null },
+      session: { id: 's', token: 'never-return', userId: user.id, createdAt: new Date(), updatedAt: new Date(), expiresAt: new Date() },
+    }
+    vi.mocked(auth.api.getSession).mockResolvedValue(active)
+    const headers = { cookie: 'classy-auth.session_token=test' }
+    const response = await api.request('/api/navigation/start', { headers })
+    expect(await response.json()).toEqual({ user })
+    expect(auth.api.getSession).toHaveBeenCalledWith(expect.objectContaining({ query: { disableCookieCache: true } }))
+    expect(assertUserActive).not.toHaveBeenCalled()
+    const switched = await api.request('/api/user', { headers: { ...headers, 'X-Classy-Account': 'other' } })
+    expect(switched.status).toBe(403)
+    expect(await switched.json()).toMatchObject({ code: 'account_changed' })
+  })
+
   it('projects only the user fields required by route guards', async () => {
     const user = { id: 'u', name: 'Ada', email: 'ada@example.com', image: null, handle: 'ada' }
     vi.mocked(auth.api.getSession).mockResolvedValue({

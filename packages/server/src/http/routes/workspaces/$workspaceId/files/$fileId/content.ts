@@ -16,11 +16,16 @@ export const endpoint = defineEndpoint('/api/workspaces/:workspaceId/files/:file
   GET: withApiHandler<ApiParamsContext<{ workspaceId: string; fileId: string }>>(async ({ params, request }) => {
     const result = isAgentRequest(request)
       ? await readFileContentForAgent(await requireAgentContext(request), params.workspaceId, params.fileId)
-      : await readFileContentForUser((await requireSession(request.headers)).user.id, params.workspaceId, params.fileId, new URL(request.url).searchParams.get('trash') === '1')
+      : await readFileContentForUser(
+        (await requireSession(request.headers)).user.id, params.workspaceId, params.fileId,
+        new URL(request.url).searchParams.get('trash') === '1', request.headers.get('If-None-Match'),
+      )
 
     return new Response(result.stream, {
+      status: result.stream === null ? 304 : 200,
       headers: {
         'Cache-Control': 'private, no-cache',
+        ...('etag' in result && { ETag: result.etag }),
         'Content-Disposition': contentDisposition(result.fileName, result.contentType),
         ...securityHeaders(result.contentType),
         'Content-Type': result.contentType,

@@ -2,13 +2,21 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="preload" as="fetch" href="/api/navigation/start" crossorigin />
     <link rel="describedby" type="text/plain" href="/llms.txt" />
     <link rel="describedby" type="application/json" href="/.well-known/agent.json" />
     <meta name="color-scheme" content="light dark" />
     <!-- Paint before the module graph, stylesheets and route loaders arrive. -->
     <script>
       (() => {
+        // A fetch preload is not consistently reused by WebKit. Pass this
+        // single request to the router while the client code downloads.
+        const note = /^\/([\w-]+)\/notes\/[\w-]+\/?$/.exec(location.pathname)
+        if (note || location.pathname === '/' || location.pathname === '/login') {
+          const headers = note ? { 'X-Classy-Start': 'note/' + note[1] } :
+            location.pathname === '/' ? { 'X-Classy-Start': 'home' } : {}
+          window.classyStart = fetch('/api/navigation/start', { headers })
+          window.classyStart.catch(() => {})
+        }
         const root = document.documentElement
         let theme
         try { theme = localStorage.getItem('classy:theme') } catch {}

@@ -32,13 +32,13 @@ export type HttpErrorDisplay = {
   title: string
 }
 
-export async function fetchJson<T>(input: string, init?: RequestInit) {
+export async function fetchJson<T>(input: string, init?: RequestInit, preload?: Promise<Response>) {
   const owner = accountId()
   const read = (init?.method ?? 'GET') === 'GET'
   let response: Response
 
   try {
-    response = await fetch(input, init)
+    response = await (preload ?? fetch(input, init))
   } catch (cause) {
     if (isAbortError(cause)) {
       throw cause

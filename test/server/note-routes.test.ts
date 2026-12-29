@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { openCollabSession } from '@/server/collab/credentials'
 import { ApiError, requireSession } from '@/server/api'
 import {
+  createNoteForUser,
   deleteNoteForUser,
   duplicateNoteForUser,
   getNoteForUser,
@@ -12,6 +14,7 @@ import {
   updateNoteLocksForUser,
 } from '@/server/workspace/note'
 import { publishWorkspaceEvent } from '@/server/workspace/events'
+import { endpoint as CreateNoteRoute } from '@/server/http/routes/workspaces/$workspaceId/notes'
 import { endpoint as NoteRoute } from '@/server/http/routes/workspaces/$workspaceId/notes/$noteId'
 import { endpoint as DuplicateNoteRoute } from '@/server/http/routes/workspaces/$workspaceId/notes/$noteId/duplicate'
 
@@ -23,7 +26,10 @@ vi.mock('@/server/api', async () => {
   }
 })
 
+vi.mock('@/server/collab/credentials', () => ({ openCollabSession: vi.fn() }))
+
 vi.mock('@/server/workspace/note', () => ({
+  createNoteForUser: vi.fn(),
   deleteNoteForUser: vi.fn(),
   duplicateNoteForUser: vi.fn(),
   getNoteForUser: vi.fn(),
@@ -105,6 +111,31 @@ describe('note routes', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     requireSessionMock.mockResolvedValue({ user: { id: 'user_1' } } as Awaited<ReturnType<typeof requireSession>>)
+  })
+
+  it.each(['plain', 'open', 'fallback'])('keeps creation credentials private and optional (%s)', async mode => {
+    vi.mocked(createNoteForUser).mockResolvedValueOnce(noteDto as Awaited<ReturnType<typeof createNoteForUser>>)
+    const opening = {
+      locked: false as const, token: 'private', expiresAt: 'soon', endpoint: 'ws://localhost', room: 'room',
+      initialContent: 'Body', initialState: 'state',
+      user: { id: 'user_1', kind: 'user' as const, name: null, email: null, handle: null, image: null },
+    }
+    if (mode === 'fallback') vi.mocked(openCollabSession).mockRejectedValueOnce(new Error('Unavailable'))
+    else vi.mocked(openCollabSession).mockResolvedValueOnce(opening)
+    const { POST } = CreateNoteRoute.handlers as { POST: NoteHandler }
+    const response = await POST({
+      params: { noteId: noteDto.id, workspaceId: noteDto.workspaceId },
+      request: request('/api/workspaces/workspace_1/notes', {
+        method: 'POST', body: JSON.stringify(mode === 'plain' ? {} : { includeSession: true }),
+      }),
+    })
+    expect(response.status).toBe(201)
+    expect(await response.json()).toEqual(mode === 'open' ? { ...noteDto, session: opening } : noteDto)
+    expect(openCollabSession).toHaveBeenCalledTimes(mode === 'plain' ? 0 : 1)
+    expect(createNoteForUser).toHaveBeenCalledOnce()
+    expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'entry.created', entryType: 'note', entry: noteDto, workspaceId: noteDto.workspaceId,
+    })
   })
 
   it('gets a note for the session user', async () => {

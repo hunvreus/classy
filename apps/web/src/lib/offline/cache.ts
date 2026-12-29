@@ -2,8 +2,9 @@ import type { RouteSession } from '@classy/contracts/navigation'
 import type { Note } from '@/lib/workspace/types'
 import type { NoteRefs } from '@/lib/workspace/note-api'
 import type { CollabSession } from '@/lib/collab/api'
+import type { NoteImages } from './images'
 import { cacheMedia, mediaCacheName, pruneMedia } from './media'
-import { accountId, accountKey, draftKey, noteTextPath, recent, recentKey, withCacheLock } from './storage'
+import { accountCleared, accountId, accountKey, draftKey, noteTextPath, recent, recentKey, withCacheLock } from './storage'
 
 const sessionPath = '/api/navigation/session'
 const startPath = '/api/navigation/start'
@@ -23,6 +24,7 @@ export function clearOffline(owner = accountId()) {
     if (owner !== accountId()) return
     if (owner) {
       localStorage.removeItem(accountKey)
+      window.dispatchEvent(new Event(accountCleared))
       localStorage.removeItem(recentKey(owner))
     }
     if ('caches' in window) {
@@ -73,7 +75,7 @@ export async function remember(path: string, value: unknown, owner: string | nul
   if (typeof window === 'undefined' || owner !== accountId()) return
   if (path === startPath) {
     path = sessionPath
-    if (!value || typeof value !== 'object' || !('user' in value)) value = null
+    value = value && typeof value === 'object' && 'user' in value ? { user: value.user } : null
   }
   if (path === sessionPath) {
     const next = (value as RouteSession | null)?.user.id
@@ -131,7 +133,7 @@ async function removeNotes(owner: string, ids: string[]) {
   await pruneMedia(rest)
 }
 
-export async function cacheOpenedNote(note: Note, session: CollabSession, owner: string) {
+export async function cacheOpenedNote(note: Note, session: CollabSession, owner: string, images?: NoteImages, text = session.initialContent) {
   if (owner !== accountId() || session.offline || (!session.locked && session.user.id !== owner) || !('caches' in window)) return
   const path = '/api/workspaces/' + note.workspaceId + '/notes/' + note.id
   const collab = '/api/collab/' + note.id + '/session'
@@ -140,24 +142,24 @@ export async function cacheOpenedNote(note: Note, session: CollabSession, owner:
     const cache = await caches.open(cacheName(owner))
     await cache.put(path, new Response(JSON.stringify(note)))
     await cache.put(collab, new Response(serialize(collab, session)))
-    await cache.put(noteTextPath(note.id), new Response(JSON.stringify(session.initialContent)))
+    await cache.put(noteTextPath(note.id), new Response(JSON.stringify(text)))
     if (accountId() !== owner) return
     const notes = [note.id, ...recent(owner).filter((id) => id !== note.id)]
     localStorage.setItem(recentKey(owner), JSON.stringify(notes))
     const expired = notes.slice(maxNotes).filter((id) => !localStorage.getItem(draftKey(owner, id)))
     if (expired.length) await removeNotes(owner, expired)
   })
-  await refreshMedia(owner, note)
+  await refreshMedia(owner, note, false, images)
 }
 
 // A slower reference read must never prune files from a newer save.
 const mediaRefreshes = new Map<string, Promise<void>>()
-export async function refreshMedia(owner: string, note: Pick<Note, 'workspaceId' | 'id'>, changesOnly = false) {
+export async function refreshMedia(owner: string, note: Pick<Note, 'workspaceId' | 'id'>, changesOnly = false, images?: NoteImages) {
   const key = owner + ':' + note.id
   const previous = mediaRefreshes.get(key)
   const next = (previous ?? Promise.resolve())
     .catch(() => undefined)
-    .then(() => updateMedia(owner, note, changesOnly))
+    .then(() => updateMedia(owner, note, changesOnly, images))
   mediaRefreshes.set(key, next)
   try {
     await next
@@ -166,7 +168,7 @@ export async function refreshMedia(owner: string, note: Pick<Note, 'workspaceId'
   }
 }
 
-async function updateMedia(owner: string, note: Pick<Note, 'workspaceId' | 'id'>, changesOnly: boolean) {
+async function updateMedia(owner: string, note: Pick<Note, 'workspaceId' | 'id'>, changesOnly: boolean, images?: NoteImages) {
   const active = () => accountId() === owner && recent(owner).includes(note.id)
   if (!active() || !navigator.onLine) return
   const workspace = '/api/workspaces/' + note.workspaceId
@@ -187,5 +189,5 @@ async function updateMedia(owner: string, note: Pick<Note, 'workspaceId' | 'id'>
       .map((ref) => workspace + '/files/' + ref.target.id + '/content'),
   )
 
-  if (await cacheMedia(owner, note.id, urls) === 'unauthorized') await clearOffline(owner)
+  if (await cacheMedia(owner, note.id, urls, images) === 'unauthorized') await clearOffline(owner)
 }

@@ -1,26 +1,28 @@
 import { defineEndpoint } from './endpoint'
 import { visit, type RouteSession, type WorkspaceTarget } from '@classy/contracts/navigation'
 import { getSessionCookie } from 'better-auth/cookies'
-import { authCookiePrefix, getAuth, authMethods } from '@/lib/auth'
-import { assertUserActive, isSuperadminEmail } from '@/server/admin/service'
-import { type ApiParamsContext, json, noContent, parseJsonBody, requireSession, withApiHandler } from '@/server/api'
+import { authCookiePrefix, authMethods } from '@/lib/auth'
+import { isSuperadminEmail } from '@/server/admin/service'
+import { type ApiParamsContext, activeSession, json, noContent, parseJsonBody, requireSession, withApiHandler } from '@/server/api'
 import {
   getDefaultWorkspaceRouteForUser,
   getWorkspaceLandingRouteForWorkspaceId,
   resolveWorkspaceHandleForUser,
 } from '@/server/workspace/view'
+import { initialNavigation } from '@/server/navigation'
 import { recordVisitForUser } from '@/server/workspace/visit'
 
 import { getPublicNotePage } from '@/server/workspace/public-note'
 
-async function routeSession(request: Request): Promise<RouteSession | null> {
+async function routeSession(request: Request, hint?: string | null) {
   // Initializing the OAuth provider touches D1 even for a signed-out visitor.
   if (!getSessionCookie(request, { cookiePrefix: authCookiePrefix })) return null
-  const session = await getAuth().api.getSession({ headers: request.headers })
+  const session = await activeSession(request.headers)
   if (!session) return null
   const { id, name, email, handle, image } = session.user
-  await assertUserActive(id)
-  return { user: { id, name, email, handle: handle ?? null, image: image ?? null } }
+  const user: RouteSession['user'] = { id, name, email, handle: handle ?? null, image: image ?? null }
+  const initial = hint ? await initialNavigation(user, session.user.config, hint) : undefined
+  return { user, ...initial }
 }
 
 export const navigation = [
@@ -33,7 +35,9 @@ export const navigation = [
     GET: withApiHandler(async ({ request }) => json(await routeSession(request))),
   }),
   defineEndpoint('/api/navigation/start', {
-    GET: withApiHandler(async ({ request }) => json(await routeSession(request) ?? { methods: authMethods })),
+    GET: withApiHandler(async ({ request }) =>
+      json(await routeSession(request, request.headers.get('X-Classy-Start')) ?? { methods: authMethods }),
+    ),
   }),
   defineEndpoint('/api/navigation/auth-methods', { GET: () => json(authMethods) }),
   defineEndpoint('/api/navigation/admin', {

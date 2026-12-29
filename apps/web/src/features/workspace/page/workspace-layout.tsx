@@ -6,6 +6,7 @@ import { replaceWorkspaceHandle, saveLastAppPath } from '@/lib/app-navigation'
 import { deployment } from '@/lib/deployment'
 import { measurePerf } from '@/lib/perf'
 import { landingSearch } from '@/lib/workspace/landing'
+import { RecentWriters, useRecentWriters } from '../editor/writer-scope'
 import { Workspace } from './workspace'
 
 export function WorkspaceLayout({ session, workspace }: { session: RouteSession; workspace: WorkspaceTarget }) {
@@ -15,6 +16,7 @@ export function WorkspaceLayout({ session, workspace }: { session: RouteSession;
   const noteId = useMatch({
     from: '/_protected/$workspaceHandle/notes/$noteId', shouldThrow: false, select: match => match.params.noteId,
   })
+  const writers = useRecentWriters(session.user.id, workspace.id, !!noteId)
   const folderId = useMatch({
     from: '/_protected/$workspaceHandle/folders/$folderId', shouldThrow: false, select: match => match.params.folderId,
   })
@@ -40,7 +42,7 @@ export function WorkspaceLayout({ session, workspace }: { session: RouteSession;
   }, [noteId])
 
   return (
-    <>
+    <RecentWriters.Provider value={writers}>
       {deployment.Workspace && <deployment.Workspace placement="workspace" workspaceId={workspace.id} />}
       <Workspace
         fileId={fileId}
@@ -64,6 +66,6 @@ export function WorkspaceLayout({ session, workspace }: { session: RouteSession;
           void navigate({ href: path, replace: options?.replace })
         }}
       />
-    </>
+    </RecentWriters.Provider>
   )
 }

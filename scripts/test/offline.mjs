@@ -493,6 +493,8 @@ export async function verifyOffline({ origin, cookie, handle, workspace, note, o
     await context.setOffline(false)
     await page.waitForFunction(() => !document.querySelector('.cm-editor[data-offline=true]'))
     await editor.waitFor()
+    await page.waitForFunction(() =>
+      document.querySelector('.cm-content[contenteditable=true] img.cm-preview-image[alt="Offline.png"]')?.naturalWidth > 0)
     await page.getByRole('button', { name: 'User menu' }).click()
     await page.getByText('Sign out', { exact: true }).click()
     await page.waitForURL('**/login')

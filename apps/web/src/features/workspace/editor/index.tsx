@@ -4,7 +4,7 @@ import { draftNotices, useDraftReview } from "./draft-review";
 import { DocumentEditor, type EditorSession } from "./document-editor";
 import { EditorView } from "@codemirror/view";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
 import { headingLine } from "@/lib/editor/headings";
 import { scrollToLine } from "./setup";
@@ -12,6 +12,7 @@ import type * as Y from "yjs";
 import { editorReady } from "@/lib/offline/install";
 import { protectPendingWork } from "@/lib/pending-work";
 import { waitForEntryWrites } from "../state/tree-state";
+import { RecentWriters } from "./writer-scope";
 import { connectNote } from "./note-connection";
 import { previewFilesChanged } from "@/lib/editor/live-preview";
 
@@ -29,6 +30,8 @@ import type { AllowedFileCategories } from "@/lib/workspace/file-types";
 import type { EditorPreferences, EditorPreviewPreferences } from "@/lib/user/config";
 import { editorCommentsExtension } from "./comment-extension";
 import { useEditorCompartment } from "./use-editor-compartment";
+import { loadImage } from "@/lib/editor/file-embed";
+import { noteImages } from "@/lib/offline/images";
 import { editorExtensions } from "@/lib/editor/extensions";
 import { workspaceHeadings } from "@/lib/editor/heading-search";
 import { sameEmbed, type WikilinkTarget } from "@/lib/editor/link-format";
@@ -140,6 +143,8 @@ export function WorkspaceEditor({
   const onResolvedCommentAnchorsChangeRef = useRef(onResolvedCommentAnchorsChange);
   const onSelectCommentThreadRef = useRef(onSelectCommentThread);
   const wikilinkTargetsRef = useRef(wikilinkTargets);
+  const images = useMemo(() => noteImages(user.id, note.workspaceId, () => wikilinkTargetsRef.current),
+    [user.id, note.workspaceId, note.id, connection]);
   const ydocRef = useRef<Y.Doc | null>(null);
   const { review, dialog } = useDraftReview();
   const rechecking = useRef<string | null>(null);
@@ -273,6 +278,7 @@ export function WorkspaceEditor({
   ]);
   const commentTools = useEditorCompartment(viewRef, ydocRef, buildComments);
 
+  const scope = useContext(RecentWriters);
   const binding = useRef<ReturnType<typeof connectNote> | null>(null);
   useEffect(() => { binding.current?.checkAccess(note.locked); }, [note.locked]);
   const reportIssue = useEffectEvent((issue: "none" | "offline" | "service") => {
@@ -285,6 +291,8 @@ export function WorkspaceEditor({
     const noteId = note.id;
     const notices = draftNotices(noteId);
     const current = connectNote(note, {
+      scope,
+      images,
       notices,
       userId: user.id,
       openingSession: Boolean(queryClient.getQueryState(queryKeys.collabSession(noteId))),
@@ -329,7 +337,7 @@ export function WorkspaceEditor({
           : null;
         const view = editor.open(content, {
           mode,
-          extensions: [commentTools(ydoc), binding ?? []],
+          extensions: [loadImage.of(images.preview), commentTools(ydoc), binding ?? []],
         });
         if (mode !== "snapshot") {
           setReady(true);
@@ -360,7 +368,7 @@ export function WorkspaceEditor({
       queryClient.removeQueries({ exact: true, queryKey: queryKeys.collabSession(noteId) });
       ydocRef.current = null;
     };
-  }, [connection, review, note.id, note.deletedAt, commentTools, user.id, viewRef, queryClient]);
+  }, [images, scope, connection, review, note.id, note.deletedAt, commentTools, user.id, viewRef, queryClient]);
 
   useEffect(() => {
     const view = viewRef.current;

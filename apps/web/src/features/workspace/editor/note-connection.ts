@@ -1,13 +1,15 @@
 import { patchText } from '@classy/contracts/merge'
-import { WebsocketProvider } from 'y-websocket'
+import type { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
 import type { CollabSession } from '@/lib/collab/api'
 import { base64ToBytes } from '@/lib/collab/checkpoint'
 import { watchConnection, type AccessChange } from '@/lib/collab/connection'
-import { cacheSession, observeNote, type NoteChange } from '@/lib/collab/note-persistence'
+import { cacheSession, type NoteChange } from '@/lib/collab/note-persistence'
 import { recoverNote, waitForServer } from '@/lib/collab/note-recovery'
+import { createWriter, keepWriter, type WriterScope, type Writer } from '@/lib/collab/writer'
 import { colorForUser } from '@/lib/collab/palette'
 import { toCollabAwarenessUser } from '@/lib/collab/presence'
+import type { NoteImages } from '@/lib/offline/images'
 import type { JournalFailure } from '@/lib/offline/journal'
 import type { ReviewDraft } from '@/lib/offline/drafts'
 import { isOptimisticNoteId } from '@/lib/workspace/optimistic'
@@ -19,6 +21,8 @@ type Binding =
   | { mode: 'live'; content: string; ydoc: Y.Doc; provider: WebsocketProvider }
 
 type Options = {
+  scope: WriterScope | null
+  images: NoteImages
   userId: string
   openingSession: boolean
   openSession: (signal: AbortSignal) => Promise<CollabSession>
@@ -39,45 +43,20 @@ type Options = {
   offline: () => void
 }
 
-function createSocket(doc: Y.Doc, session: Extract<CollabSession, { locked: false }>, options: Options) {
-  const provider = new WebsocketProvider(session.endpoint, session.room, doc, {
-    connect: false, disableBc: true, params: { token: session.token },
-  })
-  const { awareness } = provider
-  awareness.setLocalStateField('user', toCollabAwarenessUser(session.user, colorForUser(options.userId)))
-  const update = () => options.presence(readRemotePresenceUsers(provider, options.userId))
-  awareness.on('change', update)
-  update()
-  return {
-    provider,
-    disconnect() {
-      awareness.off('change', update)
-      provider.disconnect()
-      options.presence([])
-    },
-    destroy() {
-      awareness.off('change', update)
-      awareness.setLocalState(null)
-      provider.destroy()
-    },
-  }
-}
-
-// One connection owns one document. A suspended document can still journal
-// edits. A rejected document must never connect to a different session.
+// Every visible binding needs fresh permission, even if its original writer is still live.
 export function connectNote(note: Note, options: Options) {
   const { userId, notices, status } = options
   const controller = new AbortController()
   const { signal } = controller
   const review = options.review(signal)
   let doc: Y.Doc | undefined
-  let socket: ReturnType<typeof createSocket> | undefined
-  let journal: ReturnType<typeof observeNote> | undefined
+  let writer: Writer | undefined
+  let stopPresence: (() => void) | undefined
   let stopConnection: (() => void) | undefined
   let stopRecovery: (() => void) | undefined
   let preview: number | undefined
   let locked = false
-  const pending = () => journal?.pending() ?? false
+  const pending = () => writer?.journal.pending() ?? false
 
   function bind(state: Binding) {
     if (preview !== undefined) cancelAnimationFrame(preview)
@@ -87,8 +66,10 @@ export function connectNote(note: Note, options: Options) {
   function disconnect() {
     stopConnection?.()
     stopConnection = undefined
-    journal?.connected(false)
-    socket?.disconnect()
+    stopPresence?.()
+    writer?.journal.connected(false)
+    writer?.provider.disconnect()
+    options.presence([])
   }
 
   function lock(reason: AccessChange) {
@@ -110,26 +91,34 @@ export function connectNote(note: Note, options: Options) {
     stopRecovery = waitForServer(userId, pending, options.reconnect)
   }
 
-  function start(ydoc: Y.Doc, session: Extract<CollabSession, { locked: false }>) {
-    const edits = observeNote(ydoc, note, userId, signal, options.change, notices.journal)
-    journal = edits
-    socket = createSocket(ydoc, session, options)
-    const { provider } = socket
-    bind({ mode: 'live', content: ydoc.getText('content').toString(), ydoc, provider })
+  function start(live: Writer, session: Extract<CollabSession, { locked: false }>) {
+    writer = live
+    const { provider, doc, journal } = live
+    live.listen({ change: options.change, report: notices.journal })
+    const { awareness } = provider
+    awareness.setLocalState({ user: toCollabAwarenessUser(session.user, colorForUser(userId)) })
+    const update = () => options.presence(readRemotePresenceUsers(provider, userId))
+    awareness.on('change', update)
+    stopPresence = () => awareness.off('change', update)
+    update()
+    bind({ mode: 'live', content: doc.getText('content').toString(), ydoc: doc, provider })
     if (session.offline || !navigator.onLine) return suspend()
     stopConnection = watchConnection(provider, {
       noteId: note.id, userId, expiresAt: session.expiresAt, lock,
       status(issue) {
-        edits.connected(issue === 'none')
+        journal.connected(issue === 'none')
         status(issue)
       },
     })
-    provider.connect()
+    if (!provider.shouldConnect) provider.connect()
   }
 
   async function initialize() {
-    const source = await recoverNote({ note, userId, signal, review, recheck: options.recheck, openSession: options.openSession })
-    if (signal.aborted || locked) return
+    const source = await recoverNote({ scope: options.scope, note, userId, signal, review, recheck: options.recheck, openSession: options.openSession })
+    if (signal.aborted || locked) {
+      if (source.kind === 'resumed') source.writer.destroy()
+      return
+    }
     if (source.kind === 'locked') return lock(source.reason)
     if (source.kind === 'offline') return suspend()
     if (source.kind === 'retained') {
@@ -143,8 +132,14 @@ export function connectNote(note: Note, options: Options) {
     // Recovery can be waiting for the user to resolve a conflict. Replacing
     // the editor during that dialog would discard their proposed merge.
     window.addEventListener('offline', suspend, { signal, once: true })
+    if (source.kind === 'resumed') {
+      const content = source.writer.doc.getText('content').toString()
+      cacheSession(note, source.session, userId, signal, notices.storageFull, options.images, content)
+      if (content !== note.content) options.change(content, 'remote')
+      return start(source.writer, source.session)
+    }
     const { session, copy } = source
-    cacheSession(note, session, userId, signal, notices.storageFull)
+    cacheSession(note, session, userId, signal, notices.storageFull, options.images)
     doc = new Y.Doc()
     const initial = base64ToBytes(session.initialState)
     if (initial.length) Y.applyUpdate(doc, initial)
@@ -157,7 +152,7 @@ export function connectNote(note: Note, options: Options) {
       return
     }
     if (copy !== null) patchText(text, copy)
-    start(doc, session)
+    start(createWriter(note, session, doc), session)
   }
 
   status('none')
@@ -178,10 +173,10 @@ export function connectNote(note: Note, options: Options) {
       if (preview !== undefined) cancelAnimationFrame(preview)
       stopRecovery?.()
       stopConnection?.()
-      // Shut down the transport before releasing the journal's writer lock.
-      socket?.destroy()
+      stopPresence?.()
       controller.abort()
-      doc?.destroy()
+      if (!writer) doc?.destroy()
+      else if (locked || stopRecovery || !keepWriter(options.scope, writer)) writer.destroy()
       status('none')
       options.presence([])
     },

@@ -34,7 +34,7 @@ function setup(value = 'A', signal?: AbortSignal) {
   pull()
   const record = createJournal('user', 'note', 'workspace', value, signal)
   client.on('update', (update, _, _doc, tx) => record(text.toString(), tx.local ? update : undefined))
-  return { text, remote, push, pull, recover }
+  return { text, remote, push, pull, recover, record }
 }
 function publications() {
   return send.mock.calls.filter(([url]) => url.endsWith('/operations')).map(([, options]) => JSON.parse(options.body).text)
@@ -326,6 +326,23 @@ it('reports an account mismatch only for local edits', () => {
   expect(record('remote')).toBe('skipped')
   expect(record('new text', new Uint8Array())).toBe('account')
   expect(localStorage.getItem(draftKey)).toBeNull()
+})
+
+it('allows only the writer owning the unchanged draft to resume delivery', () => {
+  const tab = new AbortController()
+  vi.stubGlobal('navigator', { locks: { request: async () => {} } })
+  const { text, record } = setup('A', tab.signal)
+  text.insert(1, 'B')
+  const saved = JSON.parse(localStorage.getItem(draftKey)!)
+  expect(record.ownsDraft()).toBe(true)
+  for (const change of [
+    { writer: 'another' }, { op: 'another' }, { pending: { op: 'published' } },
+    { attachments: ['local'] }, { text: '<!-- classy-upload:pending -->' },
+  ]) {
+    localStorage.setItem(draftKey, JSON.stringify({ ...saved, ...change }))
+    expect(record.ownsDraft()).toBe(false)
+  }
+  tab.abort()
 })
 
 it('does not replay a live writer’s updates as a second Markdown edit in another tab', async () => {

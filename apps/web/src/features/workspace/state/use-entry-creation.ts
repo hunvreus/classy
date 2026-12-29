@@ -3,6 +3,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { noteMetadata } from '@/features/workspace/notes/metadata'
+import { prepareCollabSession } from '@/lib/collab/api'
+import { accountId } from '@/lib/offline/storage'
 import { markPerf, measurePerf, timePerf } from '@/lib/perf'
 import { queryKeys } from '@/lib/query'
 import { createFolder, createNote, duplicateNote } from '@/lib/workspace/api'
@@ -36,7 +38,9 @@ export function useEntryCreation({
   const createNoteMutation = useMutation({
     mutationKey: queryKeys.workspaceEntries(data?.workspace.id ?? ''),
     onMutate: async ({ parentFolderId, workspaceId }) => {
-      await queryClient.cancelQueries({ queryKey: queryKeys.workspaceEntries(workspaceId) })
+      const queryKey = queryKeys.workspaceEntries(workspaceId)
+      const interrupted = queryClient.isFetching({ queryKey }) > 0
+      await queryClient.cancelQueries({ queryKey })
       const workspace = requireWorkspace(data)
       if (workspace.workspace.id !== workspaceId) throw new Error('Workspace unavailable.')
       const optimisticNote = newNote(workspace, parentFolderId)
@@ -51,6 +55,7 @@ export function useEntryCreation({
       // TanStack can replace the observer callbacks after a route change.
       // Retain the original tree setter until this specific request settles.
       return {
+        interrupted,
         optimisticNoteId: optimisticNote.id,
         previousActiveNoteId: activeNoteId,
         workspaceId,
@@ -64,8 +69,16 @@ export function useEntryCreation({
         },
       }
     },
-    mutationFn: ({ parentFolderId, workspaceId }: { parentFolderId: string | null; workspaceId: string }) =>
-      timePerf('workspace.note.create.api', { parentFolderId, workspaceId }, () => createNote(workspaceId, parentFolderId)),
+    mutationFn: async ({ parentFolderId, workspaceId }: { parentFolderId: string | null; workspaceId: string }) => {
+      // Keep the one-use token out of both the note cache and mutation result.
+      const started = Date.now()
+      const { session, ...note } = await timePerf('workspace.note.create.api', { parentFolderId, workspaceId },
+        () => createNote(workspaceId, parentFolderId))
+      if (session && !session.locked && session.user.id === accountId()) {
+        await prepareCollabSession(queryClient, note.id, session.user.id, { session, started })
+      }
+      return note
+    },
     onError: (error, _variables, context) => {
       if (context) {
         context.finish()
@@ -73,8 +86,12 @@ export function useEntryCreation({
       }
       toast.error(error instanceof Error ? error.message : 'Unable to create note.')
     },
-    onSettled: (_note, _error, { workspaceId }) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceEntries(workspaceId) })
+    onSettled: (_note, error, { workspaceId }, context) => {
+      // A committed create already supplied the complete row. Resume any tree
+      // refresh interrupted by the optimistic insert, including on failure.
+      if (error || context?.interrupted) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceEntries(workspaceId) })
+      }
     },
     onSuccess: (note, { parentFolderId }, context) => {
       measurePerf('workspace.note.create.success', 'workspace.note.create.start', { noteId: note.id })
@@ -85,6 +102,8 @@ export function useEntryCreation({
         onSelectNotePath?.(note.id, { replace: true })
         onCreatedNoteReady?.(note.id)
         expandParent(parentFolderId)
+      } else {
+        queryClient.removeQueries({ exact: true, queryKey: queryKeys.collabSession(note.id) })
       }
     },
   })

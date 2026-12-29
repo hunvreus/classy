@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import { decodeLinkPath } from '@classy/contracts/link-target'
@@ -141,11 +142,25 @@ export async function getTrashedFileForUser(userId: string, workspaceId: string,
   return fileMetadataForUser(userId, row, access)
 }
 
-export async function readFileContentForUser(userId: string, workspaceId: string, fileId: string, trash = false) {
+export async function readFileContentForUser(
+  userId: string, workspaceId: string, fileId: string, trash = false, ifNoneMatch?: string | null,
+) {
   const { row } = trash
     ? await trashFileForUser(userId, workspaceId, fileId, 'read')
     : await fileForUser(userId, workspaceId, fileId, 'view', 'ready')
-  return fileContent(row)
+  // Replacement allocates an immutable object key. Legacy paths can be
+  // reused, so never validate them without reading the object.
+  if (trash || row.kind !== 'image' || !row.storageKey.startsWith(revisionPrefix(workspaceId, fileId))) {
+    return fileContent(row)
+  }
+  const revision = JSON.stringify([userId, row.storageKey, row.name, row.mimeType, row.updatedAt])
+  const etag = '"' + createHash('sha256').update(revision).digest('base64url') + '"'
+  const unchanged = ifNoneMatch?.split(',').some(value => {
+    const tag = value.trim()
+    return tag === '*' || tag === etag || tag === 'W/' + etag
+  })
+  if (unchanged) return { contentType: row.mimeType, fileName: row.name, etag, stream: null }
+  return { ...await fileContent(row), etag }
 }
 
 export async function readFileContentForAgent(context: AgentContext, workspaceId: string, fileId: string) {

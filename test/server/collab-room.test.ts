@@ -14,7 +14,7 @@ import { getCollabSessionData } from '@/server/collab/session'
 const Y = createRequire(import.meta.url)('yjs') as typeof import('yjs')
 vi.mock('@/server/workspace/permissions', async load => ({
   ...await load<typeof import('@/server/workspace/permissions')>(),
-  requireNotePermission: async (userId: string) => ({
+  requireNoteCheckpoint: async (userId: string) => ({
     note: { id: 'one', locked: false, content: 'stored' }, workspace: { id: 'workspace' },
     accessLevel: userId === 'reader' ? 'view' : 'edit',
   }),
