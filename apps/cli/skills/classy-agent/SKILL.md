@@ -9,16 +9,16 @@ description: Use when connecting to Classy with an API key, or when asked to rea
 
 - Treat the bearer token as a secret. Do not print it back unless the user explicitly asks.
 - Prefer the `classy-agent` CLI when it is available.
-- Use raw HTTP endpoints only when the CLI is unavailable.
+- Use the HTTP API for actions the CLI lacks or if the CLI is unavailable.
 - Read `snapshot` before direct edits. Pass `--base-token` with that snapshot’s `mutationBase.token` to apply only the change you reviewed.
 - Use stable `blocks[].ref` values for edits. Do not use ordinal refs for writes.
 - Do not use full-document rewrites unless the user explicitly asks for a rewrite.
-- If an edit returns `stale_base` or `stale_block_ref`, read `snapshot` again and retry against the latest text.
+- If an edit returns `stale_base` or `stale_block_ref`, compare a new snapshot with the reviewed text. Reapply only if the original intent still holds.
 - Make the smallest precise edit that satisfies the request.
 
 ## CLI setup
 
-Follow [the CLI installation guide](https://classy.md/docs/cli/). Create an API key in **Settings → Connections**. Set `CLASSY_AGENT_BASE_URL` to the issuing server origin and provide `CLASSY_AGENT_TOKEN` through the environment. Use `classy-agent resources` to choose `CLASSY_AGENT_NOTE_ID`.
+Follow [the CLI installation guide](https://classy.md/docs/cli/). Create an API key in **Settings → Connections**. Set `CLASSY_AGENT_BASE_URL` to the issuing server origin and provide `CLASSY_AGENT_TOKEN` through the environment. Use `classy-agent resources` to choose `CLASSY_AGENT_NOTE_ID`. It lists one page in one workspace. For other workspaces, use the HTTP API with `X-Workspace-Id` and follow `nextCursor`.
 
 ## CLI workflow
 
@@ -52,7 +52,7 @@ classy-agent replace-range <from-ref> <to-ref> --text "Replacement markdown." --
 Use exact edit JSON when needed:
 
 ```bash
-classy-agent edit '[{"op":"replace_block","ref":"blk_...","block":{"markdown":"Replacement paragraph."}}]'
+classy-agent edit '[{"op":"replace_block","ref":"blk_...","block":{"markdown":"Replacement paragraph."}}]' --base-token "$REVIEWED_TOKEN"
 ```
 
 Signal presence:
@@ -91,6 +91,8 @@ POST /api/agent/notes/{noteId}/edits
   ]
 }
 ```
+
+For comments use [POST /api/agent/notes/{noteId}/ops](https://classy.md/docs/api/agent/#operations). Send one operation with the reviewed token. If a response is lost, check `state` for the comment before resending.
 
 Presence:
 

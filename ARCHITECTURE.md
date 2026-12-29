@@ -343,16 +343,7 @@ Classy uses two realtime channels with separate ownership:
 - Yjs WebSocket owns document content, cursor/presence state, and collaborative editing.
 - Workspace SSE owns product-state invalidations and lightweight sidebar/tree patches.
 
-SSE events must update TanStack Query caches, not component-local server data. Current event targets:
-
-| Event | Client behavior |
-| --- | --- |
-| `entry.created` / `entry.updated` / `entry.restored` | Upsert the folder/note in `workspaceEntries`. |
-| `entry.content` | Advance the note timestamp and expire stale session, history and search data. Preserve the live body and the rest of the tree. |
-| `entry.removed` | Remove the folder/note from `workspaceEntries`. |
-| `entries.invalidate` | Invalidate `workspaceEntries`. |
-| `comments.invalidate` | Invalidate `noteComments` for the note when scoped; otherwise invalidate all workspace comment queries. |
-| `refs.invalidate` | Invalidate `noteRefs` for scoped notes, or all workspace note ref queries when unscoped. |
+Route SSE updates through TanStack Query. See [workspace events](docs/features/collaboration.md#realtime-product-events) for cache targets and scopes.
 
 Reconnect behavior is intentionally narrow:
 

@@ -14,16 +14,14 @@ Run `node --test scripts/test/setup.mjs` to test with isolated files and simulat
 
 ## Entry point
 
-Use `ops/run` from the repo root:
+Run `ops/run` from the repository root. Choose one command at a time. Verify the target account, host and Terraform plan before applying changes. **Destroy commands remove managed resources.** Back up data and check the destruction plan before confirming. Setting `SYNC_SERVER_ENV=1` replaces the remote runtime configuration on deploy.
 
 ```sh
 ops/run verify
 ops/run hetzner-plan
 ops/run hetzner-apply
-ops/run hetzner-destroy
 ops/run cloudflare-plan
 ops/run cloudflare-apply
-ops/run cloudflare-destroy
 ops/run setup
 ops/run deploy
 ops/run status
@@ -34,6 +32,8 @@ ops/run sync-backups
 ```
 
 `ops/run` loads `ops/.env` when present. Existing shell environment values take precedence, so do not export long-lived provider tokens globally in shell startup files.
+
+For decommissioning only, use `ops/run hetzner-destroy` or `ops/run cloudflare-destroy` for the relevant target.
 
 ## Environment files
 

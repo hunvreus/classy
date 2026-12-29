@@ -32,7 +32,7 @@ With Visual and file previews enabled, use `![[assets/report.pdf]]` for the firs
 - Folder deletion and restore preserve a file’s availability. An incomplete upload never becomes a ready file on restore. A replacement reuses neither a trashed file’s object key nor its bytes. Purge checks for other references before removing a legacy object.
 - Folder `edit` access permits uploads and renames. Moving an attachment requires `full_access` on its current folder and at least `edit` on its destination. Root files require membership.
 - Folder `full_access` permits trash and restore. Permanent deletion requires a workspace administrator or owner.
-- ZIP archives are unsupported as attachments. Use **Workspace settings → Import** for Markdown or Obsidian archives.
+- ZIP archives are unsupported as attachments. Use **Import…** in the workspace menu for Markdown or Obsidian archives.
 - A sidebar upload updates one notification as it runs. If a file is skipped, the notification names the first affected file and explains the reason. Partial uploads also show what was added.
 - Image, audio, video and document uploads start enabled. Explicit restrictions, per-file limits and workspace storage quotas still apply. Resuming a reserved upload checks the current workspace rules before accepting the bytes. The claim and publication each verify access to the current destination. Losing access during transfer prevents publication.
 - Sharing a note does not grant access to arbitrary referenced files or to upload files under hidden parent folders.

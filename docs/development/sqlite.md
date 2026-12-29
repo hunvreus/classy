@@ -21,7 +21,7 @@ docker build -t classy-local .
 docker run --name classy --env-file .env.production -p 127.0.0.1:3000:3000 -v classy-data:/app/.data classy-local
 ```
 
-Check `/api/ready`. Allow at least 60 seconds for shutdown in the service manager. On SIGTERM, the server stops taking requests and claiming jobs, completes any active job, flushes document rooms and releases the volume. After 55 seconds it exits with an error if shutdown is still in progress.
+Set `READINESS_TOKEN` to restrict `/api/ready` and send the matching `X-Readiness-Token` header from probes. Without the token, the Node handler allows anonymous checks. Docker Compose requires the token. Allow at least 60 seconds for shutdown in the service manager. On SIGTERM, the server stops taking requests and claiming jobs, completes any active job, flushes document rooms and releases the volume. After 55 seconds it exits with an error if shutdown is still in progress.
 
 Startup locks the volume and applies the ordered SQL files from `packages/server/db/migrations` in one transaction. It rejects changed migrations. Back up the entire volume with the process stopped before upgrading. Restore into a fresh volume and start the matching image. Keep the previous volume until the restored instance passes sign-in, document, attachment and sharing checks.
 

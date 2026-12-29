@@ -1,21 +1,21 @@
 # Classy agent CLI
 
-Use `classy-agent` to read or edit notes over the API. The `classy` and `classy-drive` commands handle filesystem sync. The agent CLI is maintained in [apps/cli](https://github.com/hunvreus/classy/tree/main/apps/cli) and can be packaged independently with npm.
+Use `classy-agent` to read and edit Classy notes over the API. To sync a folder, use [Drive](https://classy.md/docs/guides/connect-drive/).
 
 ## Install
 
-With Node.js 22.12 or later, install the released package from any directory.
+With Node.js 22.12 or later, run these commands from any directory.
 
 ```sh
 npm install --global classy-cli
 classy-agent help
 ```
 
-To work on the CLI from a source checkout, run `npm install --global ./apps/cli` at the repository root instead.
+For development, run `npm install --global ./apps/cli` from the repository root instead.
 
-## Configure
+## Read a note
 
-Create an API key in **Settings → Connections**. Grant only the workspace access you need. In Bash, set the origin of the server that issued the key and enter the key at the hidden prompt.
+[Create a read-only API key](https://classy.md/docs/guides/api-key/#create-a-key) for one workspace. In Bash, set the origin of the issuing server and enter the key at the hidden prompt.
 
 ```bash
 export CLASSY_AGENT_BASE_URL=https://app.classy.md
@@ -25,74 +25,28 @@ classy-agent me
 classy-agent resources
 ```
 
-Choose a note ID from the results and set `CLASSY_AGENT_NOTE_ID` or pass the ID to each command. Keep the token out of source control and logs.
-
-## Read
-
-```bash
-classy-agent me
-classy-agent resources
-classy-agent snapshot
-classy-agent state
-```
-
-You can also pass a note id explicitly:
-
-```bash
-classy-agent snapshot note_123
-```
-
-## Edit
-
-For edits based on a specific snapshot, pass its `mutationBase.token` with `--base-token`. By default the CLI fetches a fresh token immediately before each edit. If the server reports `stale_base` or `stale_block_ref`, read the new snapshot and review the changes before retrying.
+Check the workspace in `grants`. Replace `note_123` with a note ID from `resources`.
 
 ```sh
+export CLASSY_AGENT_NOTE_ID=note_123
 classy-agent snapshot
-classy-agent replace-block blk_abc --text "Revised text." --base-token "$REVIEWED_TOKEN"
+```
+
+You can also pass the ID directly, as in `classy-agent snapshot note_123`.
+
+## Edit a note
+
+Use a write-enabled key and a test note. Read a fresh snapshot, review the text and copy the target block’s `ref` and the snapshot’s `mutationBase.token`. Replace both placeholders below. This command replaces the entire block.
+
+```sh
+classy-agent replace-block blk_abc --text "Revised text." --base-token 'REVIEWED_TOKEN'
 classy-agent snapshot
 ```
 
-Use your block reference in place of `blk_abc` and set `REVIEWED_TOKEN` to the token from the first snapshot. Check the result in the second snapshot.
+Check the updated Markdown. If the server reports `stale_base` or `stale_block_ref`, review a new snapshot before retrying. Without `--base-token` the CLI fetches the latest token immediately before writing.
 
-Find and replace changes the first match by default. Use `--all` to change every match. Place `--` before positional text that starts with two hyphens. For example, `classy-agent find-replace-doc --all -- '--old' '--new'` uses the note selected by `CLASSY_AGENT_NOTE_ID`.
+See the [command reference](https://classy.md/docs/cli-commands/) for `--file` input, ranges, find and replace, batch edits and presence. Run `unset CLASSY_AGENT_TOKEN` when done.
 
-```bash
-classy-agent replace-block blk_abc --text "Replacement paragraph."
-classy-agent insert-after blk_abc --text "New paragraph."
-classy-agent insert-before blk_abc --text "New paragraph."
-classy-agent replace-range blk_a blk_c --text "Replacement markdown."
-```
+## Codex skill
 
-For precise operations:
-
-```bash
-classy-agent edit '[{"op":"replace_block","ref":"blk_abc","block":{"markdown":"Replacement paragraph."}}]'
-```
-
-For larger text, use a file:
-
-```bash
-classy-agent replace-block blk_abc --file ./replacement.md
-```
-
-## Presence
-
-```bash
-classy-agent presence --select 10:25 --status editing --summary "Editing selected text"
-```
-
-## Skill
-
-The Codex skill lives at:
-
-```text
-skills/classy-agent/SKILL.md
-```
-
-It tells agents to prefer this CLI, read snapshots before edits, use stable block refs, and fall back to raw HTTP only when needed.
-
-For skill registries, publish or reference the skill folder:
-
-```text
-skills/classy-agent
-```
+The package includes `skills/classy-agent/SKILL.md`. After a global install, find it under `$(npm root --global)/classy-cli/skills/classy-agent`.

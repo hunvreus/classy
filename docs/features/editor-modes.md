@@ -111,13 +111,7 @@ The [Drive integration](../development/testing.md#shared-document-and-sync) swit
 
 ## Keyboard shortcuts
 
-Choose **Help → Keyboard shortcuts** in the user menu or press Command+/ to search by action, group or key. Use Ctrl in place of Command on Windows and Linux.
-
-- Command+\ toggles the left sidebar. Command+Shift+\ toggles the right details panel for notes and files.
-- Command+Shift+E switches the current note between Visual and Markdown.
-- Command+B, Command+I and Command+E toggle bold, italic and inline code. Command+Shift+X toggles strikethrough.
-- Command+K edits a link when you have an editable selection. Command+Shift+M comments on the selection.
-- Command+Shift+L toggles completion of the current task. Command+Enter exits a table or code block.
+See the [shortcut reference](https://classy.md/docs/shortcuts/). Keep the searchable help list and the editor bindings aligned. A selection in editable text gives the link action priority over global search.
 
 ## Command palette
 

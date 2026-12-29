@@ -10,7 +10,7 @@ Classy uses Yjs for note content collaboration and SSE for workspace-level produ
 - Browser cache uses per-account note snapshots and a separate draft journal.
 - Storage: `notes.content` is the materialized Markdown text; `note_states.ydoc` stores the full Yjs document state; `note_versions` stores history snapshots; `note_version_attributions` stores collapsed per-version actor hunks.
 
-`pnpm dev` starts both the app and collab server. The app exposes `GET /api/collab/:noteId/session`; the editor uses that payload to connect to the collab server.
+`pnpm local` (alias `pnpm dev`) starts the web client, API and collaboration server. The app exposes `GET /api/collab/:noteId/session`; the editor uses that payload to connect to the collab server.
 
 ## Session contract
 
@@ -112,18 +112,17 @@ Permission changes trigger a best-effort disconnect. Each content message also c
 
 ## Realtime product events
 
-Workspace SSE uses `GET /api/workspaces/:workspaceId/events`.
-
-Current event targets:
+Workspace SSE uses `GET /api/events?workspaceId=:workspaceId`. Apply updates to the TanStack Query cache.
 
 | Event | Client behavior |
 | --- | --- |
-| `entry.created` / `entry.updated` / `entry.restored` | Upsert the folder/note in `workspaceEntries`. |
-| `entry.content` | Advance the note timestamp and invalidate stale note data without refetching the tree. |
-| `entry.removed` | Remove the folder/note from `workspaceEntries`. |
+| `entry.created` / `entry.updated` / `entry.restored` | Upsert the folder or note in `workspaceEntries`. |
+| `entry.content` | Advance the note timestamp and expire stale session, history and search data. Preserve the live body and the rest of the tree. |
+| `entry.removed` | Remove the item from `workspaceEntries`. |
 | `entries.invalidate` | Invalidate `workspaceEntries`. |
-| `comments.invalidate` | Invalidate comment queries. |
-| `refs.invalidate` | Invalidate note ref queries. |
+| `comments.invalidate` | Invalidate comments for the specified note or, if unscoped, the workspace. |
+| `refs.invalidate` | Invalidate references for the specified notes or, if unscoped, the workspace. |
+| `activity.invalidate` | Refresh the relevant activity queries. |
 
 SSE must not replace active editor content. Active note content is owned by Yjs.
 

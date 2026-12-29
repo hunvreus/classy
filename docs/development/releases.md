@@ -73,7 +73,7 @@ Publish the approved release, then verify anonymous access to the repository, re
 
 ## Publish the agent CLI to npm
 
-The [Publish agent CLI workflow](../../.github/workflows/npm.yml) runs on demand. The CLI version is independent of the app version.
+The [Publish agent CLI workflow](../../.github/workflows/npm.yml) runs on demand. The CLI version is independent of the app version. The npm package installs `classy-agent`. The platform-specific `classy-cli-*.tar.gz` archives ship the Drive command `classy`.
 
 **One-time setup.** In `hunvreus/classy`, restrict the [GitHub environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) named `npm` to the `main` branch only. Once the workflow is on `main`, configure [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) for `classy-cli`. Choose GitHub Actions, owner `hunvreus`, repository `classy`, workflow `npm.yml` and environment `npm`. Enable direct publishing and leave separate dist-tag management disabled. The publish job uses short-lived credentials and needs no npm token in GitHub Secrets.
 

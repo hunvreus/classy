@@ -21,7 +21,7 @@ Usage:
   classy-agent replace-range [noteId] <fromRef> <toRef> (--text <markdown> | --file <path>)
   classy-agent find-replace-doc [noteId] <oldText> <newText> [--all]
   classy-agent find-replace-block [noteId] <ref> <oldText> <newText> [--all]
-  classy-agent presence [noteId] --select <anchor>:<head> [--status <status>] [--summary <text>]
+  classy-agent presence [noteId] [--select <anchor>:<head>] [--status <status>] [--summary <text>]
 
 Edit options:
   --base-token <token>    Use the reviewed mutationBase.token instead of fetching a new snapshot.
@@ -33,10 +33,10 @@ Environment:
   CLASSY_AGENT_BASE_URL    Defaults to ${DEFAULT_BASE_URL}.
   CLASSY_AGENT_INSTANCE_ID Defaults to ${DEFAULT_INSTANCE_ID}.
 
-Examples:
-  CLASSY_AGENT_TOKEN=clsy_agt_... CLASSY_AGENT_NOTE_ID=note_123 classy-agent snapshot
-  classy-agent replace-block blk_abc --text "Replacement paragraph."
-  classy-agent edit note_123 '[{"op":"insert_after","ref":"blk_abc","blocks":[{"markdown":"New paragraph."}]}]'
+Examples (set CLASSY_AGENT_TOKEN in your environment first):
+  classy-agent snapshot note_123
+  classy-agent replace-block note_123 blk_abc --text "Replacement paragraph." --base-token "$REVIEWED_TOKEN"
+  classy-agent edit note_123 '[{"op":"insert_after","ref":"blk_abc","blocks":[{"markdown":"New paragraph."}]}]' --base-token "$REVIEWED_TOKEN"
 `
 }
 

@@ -4,24 +4,10 @@
 
 The [Compose project](../../ops/hetzner/compose.yml) and backup scripts in `ops/hetzner` work on a Linux server with persistent storage. Point a hostname at the server and allow inbound TCP ports 80 and 443 for Caddy. See [infrastructure commands](../../ops/README.md) if you also need to provision a host.
 
-Run the setup helper from a clean checkout with Docker Compose v2.24+ and the [pinned Node version](../../.node-version). Replace `notes.example.org` with your host throughout.
-
-For GitHub sign-in, register an OAuth app with homepage `https://notes.example.org` and callback `https://notes.example.org/api/auth/callback/github`. Create a private file outside the checkout with `umask 077` and `touch "$HOME/classy-input"`. Set its permissions to `600`. Use your own values for these settings.
-
-```dotenv
-ACME_EMAIL=ops@example.org
-GITHUB_CLIENT_ID=replace-with-client-id
-GITHUB_CLIENT_SECRET=replace-with-client-secret
-EMAIL_PROVIDER=none
-```
-
-This configuration disables email delivery. See [sign-in and mail settings](../../.env.example) for other providers. The helper preserves an existing volume and credentials. Check the dry run before applying it and stop if the host or volume is wrong.
+For a new host, follow the [Docker installation guide](https://classy.md/docs/self-hosting/docker/) for sign-in, secrets and first startup. Use the [pinned Node version](../../.node-version) with `ops/setup.mjs`. Before applying a change, verify the hostname and volume in the dry run. Validate the generated configuration from the repository root.
 
 ```sh
-node ops/setup.mjs docker --domain notes.example.org --input "$HOME/classy-input" --dry-run
-node ops/setup.mjs docker --domain notes.example.org --input "$HOME/classy-input"
-(cd ops/hetzner && docker compose config --quiet && docker compose build app && docker compose up -d --wait)
-node ops/setup.mjs docker --health
+(cd ops/hetzner && ./check-env.sh .env && docker compose config --quiet)
 ```
 
 The server acquires the SQLite volume lock before applying migrations from `packages/server/db/migrations`. Caddy proxies HTTP and WebSocket upgrades to the same process. Never scale out writers on one volume. Verify sign-in, simultaneous edits and attachment access before and after a restart. Run the following maintenance commands from `ops/hetzner`.

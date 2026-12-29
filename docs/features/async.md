@@ -2,11 +2,7 @@
 
 Classy runs imports, exports, notification delivery, link repairs and retention cleanup in the background.
 
-## Loading, errors and empty results
-
-Classy shows a loading state until a read finishes. A successful read with zero items can show an empty state. Filtered lists explain when the current search has no matches. A failed read shows a safe explanation where the result would appear. During refreshes, existing rows remain visible alongside the failure.
-
-For example, a temporary service failure while opening a note offers **Try again** in the workspace. A missing or inaccessible note shows **Note unavailable**. A failure that blocks the whole page can offer **Try again** and **Go home** together. Both actions stay on one row, including on mobile.
+Follow [interface conventions](../development/interface.md) for pending, empty and failed requests.
 
 ## Jobs
 
@@ -36,7 +32,7 @@ Exports are durable artifacts stored in `exports`.
 Supported scopes:
 
 - `workspace`: requires owner/admin-level workspace management access.
-- `folder`: requires view access to the folder.
+- `folder` or `note`: requires workspace membership and view access to the selected item.
 
 Supported formats:
 
