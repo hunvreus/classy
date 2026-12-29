@@ -105,6 +105,8 @@ The default build uses an ad hoc signature for local testing. Do not distribute 
 
 ## Signed releases and manual updates
 
+For a GitHub release, follow [Sign locally](releases.md#sign-locally) to sign the tested binaries using the account in Xcode. The commands below build individual apps with a notarytool profile.
+
 Increment the integer `CFBundleVersion` and set the release version in `apps/desktop/macos/Info.plist`. Keep the version aligned with `apps/desktop/tauri/tauri.conf.json`, Cargo and `package.json`. Use a clean checkout on each target architecture. Configure a [notarytool Keychain profile](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) and install the Developer ID Application certificate and private key. Provide separate Developer ID provisioning profiles for the app (`app.classy.desktop`) and extension (`app.classy.desktop.drive`). Authorize the same app group and Keychain access group `TEAMID.app.classy.desktop.drive` for both. Set `CLASSY_TEAM_ID` when calling a build script directly. The release script derives this from the signing identity.
 
 For standalone Drive, use `app.classy.drive` and `app.classy.drive.drive` with group `TEAMID.app.classy.drive.drive`. Use `pnpm release:drive` with those profiles. For standalone verification set `CLASSY_PRODUCT=drive` and pass the Classy Drive app paths to the verification script.

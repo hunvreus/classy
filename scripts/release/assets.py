@@ -28,11 +28,13 @@ DESKTOP = {
 }
 
 
-def stage(source: Path, output: Path, scope: str):
+def stage(source: Path, output: Path, scope: str, *, require_image=True):
     if scope not in ("core", "full"):
         raise ValueError("Expected core or full")
     assets = CORE if scope == "core" else CORE | DESKTOP
-    expected = set(assets) | {"container.gz"}
+    expected = set(assets)
+    if require_image:
+        expected.add("container.gz")
     actual = {file.name for file in source.iterdir()}
     if expected != actual:
         raise ValueError(f"Missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")

@@ -4,12 +4,14 @@ Use `classy-agent` to read or edit notes over the API. The `classy` and `classy-
 
 ## Install
 
-With Node.js 22.12 or later, run these commands from the repository root.
+With Node.js 22.12 or later, install the released package from any directory.
 
 ```sh
-npm install --global ./apps/cli
+npm install --global https://github.com/hunvreus/classy/releases/download/v0.1.10/classy-cli-0.1.0.tgz
 classy-agent help
 ```
+
+To work on the CLI from a source checkout, run `npm install --global ./apps/cli` at the repository root instead.
 
 ## Configure
 

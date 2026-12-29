@@ -46,14 +46,8 @@ else
   cargo build --locked --release --manifest-path apps/desktop/tauri/Cargo.toml
   install -m755 apps/desktop/tauri/target/release/classy-desktop "$app/Contents/MacOS/Classy"
 fi
-identity="${CLASSY_SIGN_IDENTITY:--}"
-flags=(--force --options runtime)
-if [[ "$identity" != - ]]; then flags+=(--timestamp); fi
-bash apps/desktop/macos/provider/build.sh "$app" "$bundle"
-codesign "${flags[@]}" --sign "$identity" "$app/Contents/MacOS/classy-sync"
-codesign "${flags[@]}" --sign "$identity" --entitlements "$app.entitlements" "$app"
-rm "$app.entitlements"
-codesign --verify --strict --deep "$app"
+bash apps/desktop/macos/provider/build.sh "$app"
+bash apps/desktop/macos/sign.sh "$app" "$bundle"
 ditto -c -k --keepParent "$app" "$stage/$product.zip"
 if [[ -e "$output/$product.app" ]]; then mv "$output/$product.app" "$stage/previous.app"; fi
 mv "$app" "$output/$product.app"

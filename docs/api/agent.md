@@ -156,10 +156,10 @@ if (note) console.log((await client.read(note.id)).markdown)
 
 The separate `classy-agent` command edits documents over the API. For filesystem access use the [Drive CLI](../development/drive.md#standalone-cli) with a device token.
 
-Install from a Classy checkout with Node.js 22.12 or newer. Create an API key in **Settings → Connections**. Give it access to a test workspace. By default the CLI fetches a snapshot before edits. Pass `--base-token` with a previous snapshot’s `mutationBase.token` to require that version. Use `--all` to replace every match and `--` before positional text beginning with two hyphens.
+Install the packaged CLI with Node.js 22.12 or newer. Create an API key in **Settings → Connections**. Give it access to a test workspace. By default the CLI fetches a snapshot before edits. Pass `--base-token` with a previous snapshot’s `mutationBase.token` to require that version. Use `--all` to replace every match and `--` before positional text beginning with two hyphens.
 
 ```bash
-npm install --global ./apps/cli
+npm install --global https://github.com/hunvreus/classy/releases/download/v0.1.10/classy-cli-0.1.0.tgz
 export CLASSY_AGENT_BASE_URL=http://127.0.0.1:3210
 read -rs -p "API key: " CLASSY_AGENT_TOKEN
 export CLASSY_AGENT_TOKEN

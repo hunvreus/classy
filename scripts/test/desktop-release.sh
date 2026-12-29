@@ -7,7 +7,7 @@ mkdir -p "$root"/{apps/desktop/macos,bin,target/release}
 ln -s "$PWD/apps/desktop/hosts" "$root/apps/desktop/hosts"
 cp LICENSE "$root/"
 cp bin/classy "$root/bin/"
-cp apps/desktop/macos/{build.sh,product.sh,release.sh,verify.sh,Info.plist,Classy.icns} "$root/apps/desktop/macos/"
+cp apps/desktop/macos/{build.sh,sign.sh,product.sh,release.sh,verify.sh,Info.plist,Classy.icns} "$root/apps/desktop/macos/"
 mkdir -p "$root/apps/desktop/macos/provider"
 cp -R apps/desktop/macos/provider/{build.sh,Assets.xcassets} "$root/apps/desktop/macos/provider/"
 cd "$root"

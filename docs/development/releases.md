@@ -17,31 +17,42 @@ Both modes test the standard server, Worker build, sync engine and desktop code.
 
 ## Before tagging
 
-1. Run the [test suite](testing.md) on the intended commit and confirm that every job in the [Verify workflow](../../.github/workflows/verify.yml) passes. Start the standard build with `CLASSY_DEPLOYMENT` unset. Review the [changelog](../../CHANGELOG.md) and release notes, including supported architectures and limits.
+1. Push the reviewed commit to `main`. The [Verify workflow](../../.github/workflows/verify.yml) runs the [test suite](testing.md) and retains the packages for seven days. Start the standard build with `CLASSY_DEPLOYMENT` unset. Review the [changelog](../../CHANGELOG.md) and release notes, including supported architectures and limits.
 2. Match the root package version, Tauri version and Mac `CFBundleShortVersionString` to the tag without its `v`. For a full release, set `CFBundleVersion` above the build numbers in all earlier release tags in the current history. Run `python3 scripts/release/version.py "v$(node -p "require('./package.json').version")" full` in a full checkout to check this before tagging. The [agent CLI](../../apps/cli/README.md) has an independent version. Inspect `npm pack ./apps/cli --dry-run`.
-3. Restrict release tags and configure required reviewers and tag restrictions for the GitHub environment `release`. Verify that the workflow can write packages. Approving this job can make the image available while the GitHub release is still a draft.
+3. Restrict release tags and configure required reviewers and tag restrictions for the GitHub environment `release`. Verify that the workflow can write packages. For local signing, this approval authorizes both the image and publication of the desktop release as latest.
 4. For a full release, follow the signing and app checks below. For a web launch, build the website in `../classy-website` with `CLASSY_WEB_ONLY=1` set for `pnpm build`, `pnpm test` and `pnpm test:browser`. After making the source public, use the website's pending settings to announce pricing and link to build instructions until downloads and checkout are ready.
 5. Confirm the exact commit, tag, repository and registry target with the owner. Pushing a `v*` tag runs **Release**. Manual dispatch also requires a tag. A failed full release must be investigated before retrying.
 
 ## Sign and check desktop apps
 
-Choose where to sign before tagging. Both options use the same [Developer ID profiles and notarization checks](desktop.md#signed-releases-and-manual-updates).
+Both signing modes require [Developer ID profiles](desktop.md#signed-releases-and-manual-updates) for the two apps and their Finder extensions.
 
 ### Sign locally
 
-1. Set the repository variable `CLASSY_MAC_SIGNING=local`. Keep the signing identities, provisioning profiles and notary credentials on the Mac.
-2. Check out the exact tag on an Apple silicon Mac, install the locked dependencies and run `node scripts/release/check-host.mjs`. Run `pnpm release:desktop` and `pnpm release:drive` with each product’s matching profiles. Check both extracted apps with `apps/desktop/macos/verify.sh` and the expected team ID.
-3. Wait for the tag’s **Verify** jobs to pass. Download the artifacts from that run into an empty directory. Replace `RUN_ID` with the release run ID. Add the two original versioned ZIPs to `artifacts/` and keep `container.gz` there.
+Use this path for the Classy full release. Set `CLASSY_RELEASE_SCOPE=full` and `CLASSY_MAC_SIGNING=local` in the repository variables. Keep the Developer ID key in Keychain. GitHub needs no Apple secrets.
 
-   ```sh
-   mkdir artifacts
-   for name in release-image release-linux release-linux-editor release-unix release-windows; do
-     gh run download RUN_ID --name "$name" --dir artifacts
-   done
-   ```
+On an Apple silicon Mac, install Python 3.11+, the repository toolchain, Xcode and GitHub CLI. Sign in to Xcode and `gh` with the release accounts. Install all four Developer ID profiles in Xcode. To use a different profile folder, set `CLASSY_PROFILES`. If you have several Developer ID identities, set `CLASSY_SIGN_IDENTITY` to the full certificate name.
 
-4. Run `python3 -B scripts/release/assets.py full`, then `(cd assets && shasum -a 256 -c SHA256SUMS)`. Create an unpublished draft with `gh release create TAG --verify-tag --draft --generate-notes assets/*`. Replace `TAG` with the exact tag.
-5. Verify the downloaded draft’s signatures, notarization and checksums before approving the protected `release` job. It compares the draft against the same run’s Linux, Windows and CLI artifacts and recomputes the checksums including the Mac archives. The local signer is responsible for authenticating the two Mac binaries.
+From a clean checkout of the approved `main` commit, run this command. Use `--repo owner/repo` for a fork. Append `--check` to validate the configuration and completed build without signing, tagging or uploading.
+
+```sh
+pnpm release:prepare "v$(node -p "require('./package.json').version")"
+```
+
+The command waits for Verify and checks the artifact hashes. It signs the two Mac apps and their helpers, submits them to Apple through Xcode, then checks Gatekeeper and stapled tickets on the extracted ZIPs. The protected tag records the Verify run ID and the digests of the checksum manifest and container artifact. The command pushes the tag and uploads the draft.
+
+**Wait for “Draft verified” before approving Release.** Review the draft notes and the run linked in the preflight summary. Check fresh installs, upgrades, Finder integration, sign-in and recovery on native systems. Approve the `release` environment once. Actions compares every file with the pinned checksums, verifies the original CI packages again, pushes the container and publishes the draft as latest. It downloads and checks every public asset.
+
+#### Recover from interruptions
+
+- If Verify packages expired before tagging, rerun all Verify jobs for that exact commit.
+- Run the same preparation command again to resume a submitted notarization or partial draft upload. Keep `.output/releases` until publication. An unconfirmed Apple upload needs inspection in Xcode before another submission. A different tag manifest or changed draft file stops the command.
+- The image push tries up to three times. If publishing fails before the release becomes public, resolve the error and rerun only the failed job. Leave the protected tag intact.
+- If only the public checks failed, inspect the latest release and run the following read-only check with the released version.
+
+```sh
+GITHUB_REPOSITORY=hunvreus/classy GITHUB_REF_NAME=v0.1.10 python3 -B scripts/release/publish.py --check
+```
 
 ### Sign in GitHub Actions
 
@@ -52,9 +63,9 @@ Leave `CLASSY_MAC_SIGNING` unset or set it to `actions`.
 3. Run `node scripts/release/check-host.mjs`. The public app at `https://app.classy.md` must return JSON `null` for an anonymous session and at least one enabled sign-in method without redirects. Test sign-in, callbacks and sync against this same version.
 4. After verification, approve the two signing jobs. They submit each app to Apple for notarization, staple the ticket and validate the extracted app. Test fresh installation, Finder access, a manual upgrade and recovery on a clean Mac. Check [Windows Explorer](windows.md) and the [Linux service](drive.md#linux-service) on native hosts.
 
-## Verify the draft
+## Core releases and signing in Actions
 
-Approve the `release` job only after reviewing the scope and build evidence. It checks the tag and the exact package set, verifies the local draft or creates one for CI signing, then pushes the standard container. If the registry push fails after draft creation, inspect the draft and registry before retrying. A duplicate draft will fail.
+Approve the `release` job only after reviewing the scope and build evidence. These modes run Verify on the tag, create a draft and push the standard container. Publication remains manual. If the registry push fails after draft creation, inspect the draft and registry before retrying. A duplicate draft will fail.
 
 Download all the draft assets into an empty directory. Verify `sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. Review the notes, test the extracted CLIs and check the registry visibility and image digest. The package list and filenames come from [assets.py](../../scripts/release/assets.py).
 

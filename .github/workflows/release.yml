@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency: release-${{ github.ref }}
 
 jobs:
@@ -24,16 +25,21 @@ jobs:
         id: check
         env:
           SCOPE: ${{ vars.CLASSY_RELEASE_SCOPE || 'full' }}
+          GH_TOKEN: ${{ github.token }}
           SIGNING: ${{ vars.CLASSY_MAC_SIGNING || 'actions' }}
         run: |
           test "$GITHUB_REF_TYPE" = tag
           python3 scripts/release/version.py "$GITHUB_REF_NAME" "$SCOPE"
           if [ "$SCOPE" = full ]; then node scripts/release/check-host.mjs; fi
           case "$SIGNING" in local|actions) ;; *) echo "Invalid CLASSY_MAC_SIGNING"; exit 1 ;; esac
-          if [[ $SCOPE == full && $SIGNING == local ]]; then echo "local_mac=true" >> "$GITHUB_OUTPUT"; fi
+          if [[ $SCOPE == full && $SIGNING == local ]]; then
+            python3 -B scripts/release/verified.py
+            echo "local_mac=true" >> "$GITHUB_OUTPUT"
+          fi
           echo "scope=$SCOPE" >> "$GITHUB_OUTPUT"
   verify:
     needs: preflight
+    if: needs.preflight.outputs.local_mac != 'true'
     uses: ./.github/workflows/verify.yml
     with:
       release_scope: ${{ needs.preflight.outputs.scope }}
@@ -72,17 +78,22 @@ jobs:
   publish:
     needs: [preflight, verify, macos]
     if: >-
-      !cancelled() && needs.preflight.result == 'success' && needs.verify.result == 'success' &&
-      ((needs.preflight.outputs.scope == 'full' && needs.macos.result == 'success') ||
-      ((needs.preflight.outputs.scope == 'core' || needs.preflight.outputs.local_mac == 'true') && needs.macos.result == 'skipped'))
+      !cancelled() && needs.preflight.result == 'success' &&
+      ((needs.preflight.outputs.local_mac == 'true' && needs.verify.result == 'skipped' && needs.macos.result == 'skipped') ||
+       (needs.verify.result == 'success' && (needs.macos.result == 'success' ||
+        (needs.preflight.outputs.scope == 'core' && needs.macos.result == 'skipped'))))
     environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
+        if: needs.preflight.outputs.local_mac != 'true'
         with:
           pattern: release-*
           merge-multiple: true
@@ -97,6 +108,7 @@ jobs:
           if [[ $LOCAL_MAC == true ]]; then
             test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
             gh release download "$GITHUB_REF_NAME" --dir draft
+            python3 -B scripts/release/verified.py download
             python3 scripts/release/assets.py "$SCOPE" --draft draft
           else
             python3 scripts/release/assets.py "$SCOPE"
@@ -109,4 +121,9 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes assets/*
           fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$image"
+          bash scripts/release/push-image.sh "$image"
+      - name: Publish the approved release and verify public downloads
+        if: needs.preflight.outputs.local_mac == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release/publish.py
