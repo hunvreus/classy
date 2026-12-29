@@ -346,6 +346,10 @@ fn setup(app: &mut tauri::App) -> Result<()> {
             ) && matches!(url.path(), "/" | "/index.html");
             allow_navigation(url, internal)
         });
+    // The hidden test window must keep running the sync lifecycle between IPC calls.
+    #[cfg(all(feature = "smoke", target_os = "macos"))]
+    let controls =
+        controls.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
     let view = window.add_child(controls, LogicalPosition::new(0., 0.), window.inner_size()?)?;
     bridge::drag_events(&view);
     #[cfg(target_os = "macos")]

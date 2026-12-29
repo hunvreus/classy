@@ -881,7 +881,7 @@ pub fn fixture(
         return Ok(serde_json::Value::Null);
     }
     let root = std::path::PathBuf::from(std::env::var("CLASSY_TEST_DIR")?);
-    let local = root.join("Classy/Replica/Parent/Nested");
+    let local = root.join("Classy/Replica/Parent/Nested").canonicalize()?;
     if action == "simulate_upload" {
         std::fs::write(local.join("Published.md"), "Note from desktop\n")?;
         std::fs::copy(local.join("Cover.png"), local.join("Uploaded.png"))?;
@@ -894,7 +894,7 @@ pub fn fixture(
         .find(|p| p.extension().is_some_and(|x| x == "md"))
         .context("Missing fixture")?;
     std::fs::rename(&file, root.join("held.md"))?;
-    Ok(json!(file))
+    Ok(json!(dunce::simplified(&file)))
 }
 
 fn finish(app: &AppHandle, input: serde_json::Value) {

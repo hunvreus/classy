@@ -38,7 +38,8 @@
       if (issue) break
       await wait()
     }
-    if (issue?.kind !== 'missing' || issue.local !== local) throw Error('Missing note was not detected')
+    if (issue?.kind !== 'missing') throw Error('Expected missing note, got ' + (issue?.kind ?? 'no issue'))
+    if (issue.local !== local) throw Error(`Expected missing path ${local}, got ${issue.local}`)
     await invoke('recover', { device, choice: 'restore', receipt: issue.receipt })
     await ready()
     try {
