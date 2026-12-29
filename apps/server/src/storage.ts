@@ -77,6 +77,8 @@ export function volume(root: string) {
             await unlink(temp).catch(() => {})
             throw error
           }
+          // Windows cannot flush a read-only directory handle. The file was synced before rename.
+          if (process.platform === 'win32') return
           const directory = await open(join(root, 'bytes'), 'r')
           try { await directory.sync() } finally { await directory.close() }
         },

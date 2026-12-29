@@ -1,11 +1,11 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 import { volume } from '../../apps/server/src/storage'
 import { reconcile } from '@classy/contracts/merge'
-import { Room } from '../../packages/server/src/drive/room'
+import { digest, Room } from '../../packages/server/src/drive/room'
 import { DatabaseSync } from 'node:sqlite'
 
 describe('drive publication', () => {
@@ -57,6 +57,8 @@ describe('drive publication', () => {
         action: 'create', path: 'Entry.md', op: 'first', text: String(n), base: 0,
       })))
       for (const [n, room] of rooms.entries()) {
+        const checkpoint = join(root, 'bytes', await digest(String(n)))
+        expect(readFileSync(checkpoint, 'utf8')).toBe(String(n))
         expect(await room.snapshot('editor')).toMatchObject({ rev: 1, text: String(n) })
       }
     } finally {

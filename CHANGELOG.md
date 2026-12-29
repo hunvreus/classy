@@ -45,6 +45,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The Node server on Windows now saves Drive checkpoints without reporting a storage error after writing the file.
 - Sign-in emails on Cloudflare Workers now use Classy’s original email template with the current logo.
 - Note renames recover interrupted link updates, including when a different note takes the old title.
 - Large edits keep their full text while history previews fit the database row limit. The Worker derives the browser WebSocket endpoint from the app origin.
