@@ -13,7 +13,7 @@ Set the repository variable `CLASSY_RELEASE_SCOPE` before creating the tag.
 | `core` | Drive CLI for Linux x86-64 and macOS arm64, agent CLI npm tarball |
 | `full` or unset | Everything in core, signed and notarized macOS arm64 Editor and Drive, unsigned Windows x86-64 and Linux x86-64 Editor and Drive packages |
 
-Both modes test the standard server, Worker build, sync engine and desktop code. Both upload the tested standard Linux x86-64 image to `ghcr.io/<owner>/<repository>:<version>` after approval. Neither mode deploys the live service or publishes to npm.
+Both modes test the standard server, Worker build, sync engine and desktop code. Both upload the tested standard Linux x86-64 image to `ghcr.io/<owner>/<repository>:<version>` after approval. Live deployments and [npm releases](#publish-the-agent-cli-to-npm) are separate.
 
 ## Before tagging
 
@@ -70,3 +70,13 @@ Approve the `release` job only after reviewing the scope and build evidence. The
 Download all the draft assets into an empty directory. Verify `sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. Review the notes, test the extracted CLIs and check the registry visibility and image digest. The package list and filenames come from [assets.py](../../scripts/release/assets.py).
 
 Publish the approved release, then verify anonymous access to the repository, release files and image. Point the website only at URLs that download the expected archives. Deploy the [standard Node](deployment.md) image with its matching migrations and runtime configuration as a separate operation.
+
+## Publish the agent CLI to npm
+
+The [Publish agent CLI workflow](../../.github/workflows/npm.yml) runs on demand. The CLI version is independent of the app version.
+
+**One-time setup.** In `hunvreus/classy`, restrict the [GitHub environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) named `npm` to the `main` branch only. Once the workflow is on `main`, configure [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) for `classy-cli`. Choose GitHub Actions, owner `hunvreus`, repository `classy`, workflow `npm.yml` and environment `npm`. Enable direct publishing and leave separate dist-tag management disabled. The publish job uses short-lived credentials and needs no npm token in GitHub Secrets.
+
+1. Set a new stable version in `apps/cli/package.json`. Run `node --test apps/cli/test/*.mjs` and `node scripts/test/agent-package.mjs .output` on macOS or Linux. Review the packaged files and push the approved changes to `main`.
+2. After Verify passes, confirm the release commit is still at the tip of `main`. In **Actions → Publish agent CLI → Run workflow**, select `main` and enter the exact CLI version without a leading `v`. **This publishes publicly.** The workflow checks the version, tests a clean global install and dry-runs publication. A separate job publishes the tested archive with provenance.
+3. Check the [npm package](https://www.npmjs.com/package/classy-cli) and run `npm view classy-cli@latest version dist.integrity`. The workflow compares the public integrity value with the archive. If verification times out, check npm processing before retrying. A published version cannot be reused.

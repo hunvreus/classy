@@ -58,10 +58,11 @@ jobs:
       - run: pnpm test:local-files
       - run: node scripts/test/deployment.mjs
       - run: python3 scripts/test/cli.py
+      - run: node --test apps/cli/test/*.mjs
       - run: bash scripts/dev/package-cli.sh
       - if: github.ref_type != 'tag' || inputs.release_scope == 'full'
         run: bash scripts/release/linux.sh
-      - run: npm pack ./apps/cli --pack-destination .output
+      - run: node scripts/test/agent-package.mjs .output
       - run: node scripts/test/accounts.mjs --node-only --packages-only
       - uses: actions/upload-artifact@v4
         if: github.ref_type == 'tag' || github.event_name == 'push' && github.ref == 'refs/heads/main'

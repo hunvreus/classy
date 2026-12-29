@@ -10,6 +10,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Install the agent CLI from npm with `npm install --global classy-cli`. Run `classy-agent help` to see the commands.
 - Write Markdown together in real time. See other editors’ cursors, attach comments to text, mention teammates and review activity and version history.
 - Switch between **Visual** and **Markdown**. Use slash commands, keyboard shortcuts and the formatting toolbar for tables, images, files, checklists, footnotes, callouts and math.
 - Edit YAML properties above a note. Reorder fields, choose dates and browse workspace files. Preview complex values and edit them in Markdown.

@@ -21,7 +21,7 @@
     "agent-skills"
   ],
   "bin": {
-    "classy-agent": "./cli/classy-agent.mjs"
+    "classy-agent": "cli/classy-agent.mjs"
   },
   "files": [
     "cli",

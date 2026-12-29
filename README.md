@@ -47,6 +47,8 @@ Open [127.0.0.1:3210](http://127.0.0.1:3210), sign in and select **New note**. Y
 
 ## Products and builds
 
+Install the [agent CLI](apps/cli/README.md) from npm with `npm install --global classy-cli`, then run `classy-agent help`.
+
 These commands build from source. For a server, configure [sign-in, secrets and storage](docs/development/sqlite.md#setup) before starting it. Back up an existing installation before [applying migrations](docs/development/migrations.md).
 
 | Product | Platform | Command |

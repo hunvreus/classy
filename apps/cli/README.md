@@ -7,7 +7,7 @@ Use `classy-agent` to read or edit notes over the API. The `classy` and `classy-
 With Node.js 22.12 or later, install the released package from any directory.
 
 ```sh
-npm install --global https://github.com/hunvreus/classy/releases/download/v0.1.10/classy-cli-0.1.0.tgz
+npm install --global classy-cli
 classy-agent help
 ```
 

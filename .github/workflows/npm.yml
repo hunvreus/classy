@@ -1,0 +1,62 @@
+name: Publish agent CLI
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable classy-cli version in apps/cli/package.json (without v)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+concurrency: publish-classy-cli
+
+jobs:
+  package:
+    if: github.repository == 'hunvreus/classy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - run: node --test apps/cli/test/*.mjs
+      - run: node scripts/test/agent-package.mjs package "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+      - run: npm publish ./package/*.tgz --dry-run --ignore-scripts --access public
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: agent-cli
+          path: package/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: agent-cli
+      - run: npm publish ./*.tgz --ignore-scripts --access public --provenance
+      - name: Verify the public latest archive
+        run: |
+          expected="sha512-$(openssl dgst -sha512 -binary ./*.tgz | openssl base64 -A)"
+          for attempt in {1..20}; do
+            actual=$(npm view classy-cli@latest dist.integrity --prefer-online) || actual=
+            if [[ "$actual" == "$expected" ]]; then exit 0; fi
+            sleep 15
+          done
+          echo 'Check npm processing status and archive integrity before retrying.' >&2
+          exit 1
