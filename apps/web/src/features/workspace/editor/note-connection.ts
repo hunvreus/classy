@@ -38,6 +38,7 @@ type Options = {
   status: (issue: 'none' | 'offline' | 'service') => void
   presence: (users: PresenceUser[]) => void
   change: NoteChange
+  refreshLock: () => void
   reconnect: () => void
   lock: (reason: AccessChange | 'unsaved') => void
   offline: () => void
@@ -72,7 +73,7 @@ export function connectNote(note: Note, options: Options) {
     options.presence([])
   }
 
-  function lock(reason: AccessChange) {
+  function lock(reason: AccessChange, reopen = options.reconnect) {
     if (signal.aborted || locked) return
     locked = true
     stopRecovery?.()
@@ -80,7 +81,7 @@ export function connectNote(note: Note, options: Options) {
     // Replacing the view here would destroy the only copy of the edit.
     if (pending()) return options.lock('unsaved')
     options.lock(reason)
-    if (reason === 'access') options.reconnect()
+    if (reason === 'access') reopen()
   }
 
   function suspend() {
@@ -167,7 +168,7 @@ export function connectNote(note: Note, options: Options) {
 
   return {
     checkAccess(next: boolean) {
-      if (note.locked !== next) lock('access')
+      if (note.locked !== next) lock('access', options.refreshLock)
     },
     dispose() {
       if (preview !== undefined) cancelAnimationFrame(preview)

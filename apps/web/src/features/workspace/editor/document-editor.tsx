@@ -1,4 +1,5 @@
-import { Compartment, EditorState, type Extension, type Text } from '@codemirror/state'
+import { replacementEdits } from '@classy/contracts/merge'
+import { Compartment, EditorState, Transaction, type Extension, type Text } from '@codemirror/state'
 import { EditorView, placeholder } from '@codemirror/view'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { inlineActions, type InlineRequest } from '@/lib/editor/inline-actions'
@@ -18,7 +19,7 @@ import { useEditorCompartment } from './use-editor-compartment'
 
 export type EditorSession = {
   open: (doc: Text | string, options: { mode: Binding; extensions?: Extension }) => EditorView
-  lock: () => void
+  lock: (extensions?: Extension) => void
 }
 
 type EditorTools = {
@@ -45,6 +46,7 @@ type Props = {
 
 const useClientLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
 const access = new Compartment()
+const source = new Compartment()
 type Binding = 'snapshot' | 'live' | 'locked'
 
 // Temporary disk operations block edits without taking focus away from the document.
@@ -96,9 +98,23 @@ export function DocumentEditor({
     }
     const disconnect = connect({
       open(doc, { mode, extensions = [] }) {
+        const editor = view.current
+        const snapshot = mode === 'snapshot'
+        const { editable, busy } = current.current
+        const permissions = editorAccess(mode === 'live' && editable, busy, snapshot && editable)
+        if (editor && binding.current === 'locked' && !snapshot) {
+          // Apply intervening edits while both writers are detached. The
+          // server's text must bypass typing filters and never echo to Yjs.
+          const changes = replacementEdits(editor.state.doc.toString(), doc.toString())
+          if (changes.length) editor.dispatch({ changes, filter: false, annotations: Transaction.addToHistory.of(false) })
+          binding.current = mode
+          editor.dispatch({ effects: [
+            configure.reconfigure(mode), access.reconfigure(permissions), source.reconfigure(extensions),
+          ] })
+          return editor
+        }
         retainProperties()
         if (pending.current?.key !== current.current.documentKey) pending.current = undefined
-        const snapshot = mode === 'snapshot'
         const resume = !snapshot && pending.current ? resumeProperties(pending.current.session) : []
         if (!snapshot) pending.current = undefined
         const selection = view.current?.state.selection.main
@@ -109,10 +125,10 @@ export function DocumentEditor({
             head: Math.min(selection.head, doc.length),
           },
           extensions: [
-            configure(mode),
+            configure.of(mode),
             resume,
             editorTooltips(),
-            access.of(editorAccess(mode === 'live' && current.current.editable, current.current.busy, snapshot && current.current.editable)),
+            access.of(permissions),
             EditorView.theme({}, { dark: document.documentElement.classList.contains('dark') }),
             EditorView.updateListener.of(update => {
               const { onEdit } = current.current
@@ -122,7 +138,7 @@ export function DocumentEditor({
               }
               if (update.transactions.some(transaction => transaction.isUserEvent('select.image'))) setInline(null)
             }),
-            extensions,
+            source.of(extensions),
           ],
         })
         binding.current = mode
@@ -136,9 +152,12 @@ export function DocumentEditor({
         }
         return view.current
       },
-      lock() {
+      lock(extensions = []) {
         if (binding.current === 'live') binding.current = 'locked'
-        view.current?.dispatch({ effects: access.reconfigure(editorAccess(false, false)) })
+        // Detach observers before disposing their Y.Doc, even if the next
+        // session will supply the same CodeMirror plugin types.
+        setInline(null)
+        view.current?.dispatch({ effects: [access.reconfigure(editorAccess(false, false)), source.reconfigure(extensions)] })
       },
     })
     return () => {

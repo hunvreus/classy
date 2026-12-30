@@ -173,7 +173,8 @@ const field = StateField.define<ReturnType<typeof render>>({
       ? render(tr.state) : old;
   },
   provide: (f) => [
-    EditorView.blockWrappers.of(view => canEdit(view.state) ? view.state.field(f).wrappers : RangeSet.empty),
+    // The wrapper owns grid spacing and the last row's bottom border in both modes.
+    EditorView.blockWrappers.of(view => view.state.field(f).wrappers),
     EditorView.decorations.from(f, (d) => d.inner),
     EditorView.outerDecorations.from(f, (d) => d.outer),
   ],

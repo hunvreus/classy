@@ -42,10 +42,14 @@ export function reconcile(base: string, head: string, local: string) {
   return merged
 }
 
+export function replacementEdits(before: string, value: string) {
+  if (before === value) return []
+  return edits(before, value) ?? [{ from: 0, to: before.length, insert: value }]
+}
+
 export function patchText(target: Y.Text, value: string) {
-  const before = target.toString()
-  if (before === value) return
-  const changes = edits(before, value) ?? [{ from: 0, to: before.length, insert: value }]
+  const changes = replacementEdits(target.toString(), value)
+  if (!changes.length) return
   target.doc!.transact(() => {
     for (const { from, to, insert } of changes.reverse()) {
       if (to > from) target.delete(from, to - from)

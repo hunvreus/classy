@@ -68,8 +68,8 @@ function setup(locked = false, client = new QueryClient(), scope: WriterScope | 
 }
 const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
-function firstSocket() {
-  const provider = connect.mock.contexts[0]
+function socketAt(index: number) {
+  const provider = connect.mock.contexts[index]
   if (!(provider instanceof WebsocketProvider)) throw new Error('Missing WebSocket provider')
   return provider
 }
@@ -92,7 +92,7 @@ it('hides idle presence, renews credentials on return and expires the previous w
     .mockResolvedValueOnce(Response.json({ ...writable, initialState, token: 'renewed' }))
   const first = setup(false, undefined, scope)
   await advance()
-  const provider = firstSocket()
+  const provider = socketAt(0)
   expect(provider.awareness.getLocalState()?.user).toBeTruthy()
   first.unmount()
   expect(provider.awareness.getLocalState()).toBeNull()
@@ -115,7 +115,7 @@ it.each(['offline', 'pagehide', 'logout', 'disconnect', 'locked', 'replaced', 'd
     send.mockResolvedValueOnce(Response.json({ ...writable, initialState: 'AAA' }))
     const first = setup(false, undefined, scope)
     await advance()
-    const provider = firstSocket()
+    const provider = socketAt(0)
     first.unmount()
     expect(scope.entries.size).toBe(1)
     if (reason === 'offline' || reason === 'pagehide') window.dispatchEvent(new Event(reason))
@@ -205,7 +205,7 @@ it('waits for the existing socket during transient backoff and checks the saved 
   send.mockImplementation(async () => Response.json(writable))
   const { view } = setup()
   await advance()
-  const socket = firstSocket()
+  const socket = socketAt(0)
   act(() => {
     socket.emit('status', [{ status: 'disconnected' }])
     view.current!.dispatch({ changes: { from: 0, insert: 'pending' } })
@@ -230,6 +230,76 @@ it('never restarts recovery after an access denial, even when network events fir
   expect(view.current?.state.readOnly).toBe(true)
   expect(send).toHaveBeenCalledOnce()
   expect(connect).not.toHaveBeenCalled()
+})
+
+function checkpoint(text: string) {
+  const doc = new Y.Doc()
+  doc.getText('content').insert(0, text)
+  const state = pendingEdits(Y.encodeStateAsUpdate(doc))
+  doc.destroy()
+  return state
+}
+
+it('keeps the selection and applies intervening edits before attaching the new writer', async () => {
+  const text = 'Current\r\nBody'
+  const locked = text + ' from peer'
+  const unlocked = locked + '\r\nNew line'
+  const lock = pending<Response>()
+  const unlock = pending<Response>()
+  send.mockResolvedValueOnce(Response.json({ ...writable, initialState: checkpoint(text) }))
+    .mockReturnValueOnce(lock.promise).mockReturnValueOnce(unlock.promise)
+  const { view, props, update } = setup()
+  await advance()
+  const editor = view.current!
+  const old = socketAt(0)
+  act(() => editor.dispatch({ selection: { anchor: 2, head: 6 } }))
+
+  update({ note: { ...props.note, locked: true }, editable: false })
+  await advance()
+  expect(view.current === editor).toBe(true)
+  expect(editor.state.readOnly).toBe(true)
+  expect(editor.state.doc.toString()).toBe(text)
+  expect(old.doc.isDestroyed).toBe(true)
+  lock.resolve(Response.json({ ...writable, initialState: checkpoint(locked), locked: true }))
+  await advance()
+  expect(editor.state.doc.toString()).toBe(locked)
+  expect(editor.state.readOnly).toBe(true)
+
+  update({ note: props.note, editable: true })
+  await advance()
+  expect(editor.state.readOnly).toBe(true)
+  expect(connect).toHaveBeenCalledOnce()
+  unlock.resolve(Response.json({ ...writable, initialState: checkpoint(unlocked) }))
+  await advance()
+  expect(editor.state.readOnly).toBe(false)
+  expect(editor.state.selection.main).toMatchObject({ anchor: 2, head: 6 })
+  expect(editor.state.doc.toString()).toBe(unlocked)
+  expect(props.onChange).not.toHaveBeenCalled()
+  const fresh = socketAt(1).doc.getText('content')
+  expect(fresh.toString()).toBe(unlocked)
+  act(() => editor.dispatch({ changes: { from: unlocked.length, insert: ' after' } }))
+  expect(fresh.toString()).toBe(unlocked + ' after')
+  act(() => fresh.insert(0, 'remote '))
+  expect(editor.state.doc.toString()).toBe('remote ' + unlocked + ' after')
+})
+
+it('ignores a late unlock after the note was locked again', async () => {
+  const response = pending<Response>()
+  const locked = { ...writable, locked: true, initialState: checkpoint('Locked') }
+  send.mockResolvedValueOnce(Response.json(locked))
+    .mockReturnValueOnce(response.promise).mockResolvedValueOnce(Response.json(locked))
+  const { view, props, update } = setup(true)
+  await advance()
+  update({ note: { ...props.note, locked: false }, editable: true })
+  await advance()
+  update({ note: props.note, editable: false })
+  await advance()
+  response.resolve(Response.json(writable))
+  await advance()
+  expect(send).toHaveBeenCalledTimes(3)
+  expect(connect).not.toHaveBeenCalled()
+  expect(view.current?.state.readOnly).toBe(true)
+  expect(view.current?.state.doc.toString()).toBe('Locked')
 })
 
 it('waits for the server to confirm an optimistic unlock before requesting a writer', async () => {
@@ -257,10 +327,7 @@ it('waits for the server to confirm an optimistic unlock before requesting a wri
 
 it.each(['existing', 'new'])('keeps an unfinished %s property visible and discardable across a lock', async kind => {
   const content = '---\ntitle: Original\n---\nBody'
-  const doc = new Y.Doc()
-  doc.getText('content').insert(0, content)
-  const initialState = pendingEdits(Y.encodeStateAsUpdate(doc))
-  doc.destroy()
+  const initialState = checkpoint(content)
   let locked = false
   send.mockImplementation(async () => Response.json({ ...writable, initialState, locked }))
   const { view, props, update } = setup()
@@ -298,7 +365,7 @@ it('keeps the unsaved copy locked in view if storage fails before an access rech
   send.mockImplementation(async () => Response.json(writable))
   const { view } = setup()
   await advance()
-  const socket = firstSocket()
+  const socket = socketAt(0)
   const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage full') })
   try {
     act(() => {

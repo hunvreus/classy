@@ -29,6 +29,8 @@ Set `CLASSY_STARTUP_TRACE=1` to print response timings, resource paths and decod
 
 The sidebar test holds the first note’s WebSocket handshake, types in the note, opens another note and returns. It holds the new permission check to verify the preview stays read-only, then checks that both edits reach the server once. A second client verifies that presence disappears while the note is hidden and sends an edit that must appear on return. The test also counts image requests across preview replacement and offline storage, checks image revalidation and verifies that creating a note needs no separate session request.
 
+The lock test pauses the session request during both lock and unlock. It checks that editing stays disabled until the server grants access and that scroll position, the decoded image, table width and the bottom border stay intact.
+
 ## Expectations
 
 - Add characterization tests before decomposing large modules.

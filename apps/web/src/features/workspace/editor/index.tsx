@@ -287,12 +287,13 @@ export function WorkspaceEditor({
     onCollabIssueChange(issue);
   });
 
-  const connect = useCallback((editor: EditorSession) => {
+  const startConnection = useEffectEvent((editor: EditorSession, refreshLock: () => void) => {
     const noteId = note.id;
     const notices = draftNotices(noteId);
     const current = connectNote(note, {
       scope,
       images,
+      refreshLock,
       notices,
       userId: user.id,
       openingSession: Boolean(queryClient.getQueryState(queryKeys.collabSession(noteId))),
@@ -310,7 +311,7 @@ export function WorkspaceEditor({
         if (viewRef.current) viewRef.current.dom.dataset.offline = "true";
       },
       lock(reason) {
-        editor.lock();
+        editor.lock(loadImage.of(images.preview));
         rechecking.current = noteId;
         if (reason === "login") {
           const redirect = window.location.pathname + window.location.search + window.location.hash;
@@ -330,6 +331,9 @@ export function WorkspaceEditor({
       },
       bind(state) {
         const { mode, content, ydoc } = state;
+        // A lock recheck already has the last visible text, which can be
+        // newer than the note snapshot in the workspace query.
+        if (mode === "snapshot" && viewRef.current) return;
         if (mode !== "snapshot") rechecking.current = null;
         ydocRef.current = ydoc;
         const binding = state.mode === "live"
@@ -337,7 +341,7 @@ export function WorkspaceEditor({
           : null;
         const view = editor.open(content, {
           mode,
-          extensions: [loadImage.of(images.preview), commentTools(ydoc), binding ?? []],
+          extensions: [loadImage.of(images.preview), commentTools.of(ydoc), binding ?? []],
         });
         if (mode !== "snapshot") {
           setReady(true);
@@ -368,6 +372,17 @@ export function WorkspaceEditor({
       queryClient.removeQueries({ exact: true, queryKey: queryKeys.collabSession(noteId) });
       ydocRef.current = null;
     };
+  });
+
+  const connect = useCallback((editor: EditorSession) => {
+    // Lock toggles stay within one visit. Network recovery and navigation
+    // still open a new editor and revalidate file access.
+    function refreshLock() {
+      dispose();
+      dispose = startConnection(editor, refreshLock);
+    }
+    let dispose = startConnection(editor, refreshLock);
+    return () => dispose();
   }, [images, scope, connection, review, note.id, note.deletedAt, commentTools, user.id, viewRef, queryClient]);
 
   useEffect(() => {

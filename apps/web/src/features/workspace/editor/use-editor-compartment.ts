@@ -1,6 +1,6 @@
 import { Compartment, type Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 // A view may be created asynchronously when a snapshot hands off to Yjs.
 // Both creation and subsequent reconfiguration must use the same options.
@@ -25,5 +25,8 @@ export function useEditorCompartment<T>(
     return () => window.clearTimeout(timeout);
   }, [build, context, slot, viewRef]);
 
-  return useCallback((value: T) => slot.of(latest.current(value)), [slot]);
+  return useMemo(() => ({
+    of: (value: T) => slot.of(latest.current(value)),
+    reconfigure: (value: T) => slot.reconfigure(latest.current(value)),
+  }), [slot]);
 }

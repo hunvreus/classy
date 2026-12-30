@@ -51,7 +51,7 @@ export async function verifyNoteSwitch(browser, { origin, owner, workspace, hand
       if (new URL(request.url()).pathname.startsWith('/api/sync/files/' + a + '/')) recovery++
     })
     await page.goto('/' + handle + '/notes/' + a)
-    const image = page.locator('img.cm-preview-image').first()
+    const image = page.locator('img.cm-preview-image[src]').first()
     const decoded = () => image.evaluate(async img => { await img.decode(); return img.naturalWidth })
     await ready('First').waitFor()
     assert.ok(await decoded())
@@ -104,10 +104,60 @@ export async function verifyNoteSwitch(browser, { origin, owner, workspace, hand
     assert.equal(sockets, 1, 'The hidden writer must remain connected without presence')
     assert.equal(checks, 3)
     await verifyCreate(page, { root, req, owner, until })
+    await verifyLock(page, { create, handle, downloads })
   } finally {
     allowSocket.resolve()
     allowReturn.resolve()
     await page.context().close()
+  }
+}
+
+async function verifyLock(page, { create, handle, downloads }) {
+  const paragraphs = 'Paragraph.\n\n'.repeat(18)
+  const id = await create('# Lock test\n\n' + paragraphs +
+    '![[Switch.png]]\n\n| State | Meaning |\n| --- | --- |\n| Draft | Not ready |\n| | |\n\n' + paragraphs)
+  await page.goto('/' + handle + '/notes/' + id + '?classy_perf=1')
+  const editor = page.locator('.cm-content[contenteditable=true]')
+  await editor.waitFor()
+  const scroller = page.locator('.cm-scroller')
+  await scroller.evaluate(el => { el.scrollTop = (el.scrollHeight - el.clientHeight) / 2 })
+  await page.waitForFunction(() => document.querySelector('img.cm-preview-image')?.naturalWidth)
+  const downloaded = downloads.length
+  const session = '**/api/collab/' + id + '/session'
+  const stable = await scroller.evaluateHandle(el => {
+    const image = el.querySelector('img.cm-preview-image')
+    const top = el.scrollTop
+    const width = el.querySelector('.md-table-header').getBoundingClientRect().width
+    const src = image.src
+    return () => {
+      const row = Array.from(el.querySelectorAll('.md-table-row')).at(-1)
+      return top > 0 && el.isConnected && el.scrollTop === top &&
+        image.isConnected && image.src === src && image.naturalWidth > 0 &&
+        row?.getBoundingClientRect().width === width && getComputedStyle(row).borderBottomWidth === '1px'
+    }
+  })
+  for (const action of ['Lock', 'Unlock']) {
+    await page.getByRole('button', { name: 'Note actions', exact: true }).click()
+    const item = page.getByRole('menuitem', { name: action, exact: true })
+    await item.waitFor()
+    const release = Promise.withResolvers()
+    await page.route(session, async route => { await release.promise; await route.continue() }, { times: 1 })
+    let mounted
+    try {
+      await Promise.all([page.waitForRequest(session), item.click()])
+      await page.getByRole('menu').waitFor({ state: 'hidden' })
+      assert.equal(await editor.count(), 0)
+      assert.equal(await page.locator('.md-table-add').count(), 0)
+      assert.ok(await stable.evaluate(check => check()), action + ' changed the view while waiting for access')
+      mounted = await page.evaluate(() => performance.getEntriesByName('classy:workspace.note.editor-mounted').length)
+    } finally {
+      release.resolve()
+    }
+    await page.waitForFunction(before => performance.getEntriesByName('classy:workspace.note.editor-mounted').length > before, mounted)
+    assert.ok(await stable.evaluate(check => check()), action + ' changed the view after access was confirmed')
+    assert.equal(await editor.count(), action === 'Lock' ? 0 : 1)
+    assert.equal(await page.locator('.md-table-add').count(), action === 'Lock' ? 0 : 2)
+    assert.equal(downloads.length, downloaded, action + ' fetched the image again')
   }
 }
 

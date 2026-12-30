@@ -10,6 +10,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Locking or unlocking a note keeps your place, preserves loaded images and leaves table widths and borders intact.
 - External link and image previews work on Cloudflare Workers. Link cards display apostrophes and ampersands correctly.
 - Returning to a recently edited note can reuse the live connection after a fresh permission check, avoiding a second save and reconnect.
 - Inline images share a download with offline storage. Unchanged images can reopen without transferring the file again.
