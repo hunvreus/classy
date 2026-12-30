@@ -48,6 +48,8 @@ SQLite and D1 record a workspace sequence for each note, file and folder mutatio
 
 The Worker deployment helper generates a private target per checkout. It uses the local Wrangler template, pins the remote D1 ID after provisioning, and supplies the custom domain and secrets only to the deployment target. Local development uses separate bindings and credentials.
 
+Link and image previews validate public addresses before each request, including each redirect. Node connects to a validated IP and supplies the original hostname for TLS. Workers use the hostname because their HTTP client delegates to Fetch, which handles DNS and TLS and enforces outbound address restrictions.
+
 The [Worker build](docs/development/worker.md) uses one shared D1 directory, R2 for bytes and one Durable Object per active document. Its SQLite log records authorized Yjs updates before broadcast and retains them until a checkpoint. Separate topics deliver workspace and user events. Cron invokes the same job processor and checks ownership before marking a lease complete.
 
 D1 transaction callbacks read committed data and stage writes in a conditional batch. The adapter checks the outer SQL command after common table expressions. A read cannot depend on a table already written in the batch. Compute dependent writes from the reads or express the dependency in SQL.

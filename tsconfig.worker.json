@@ -10,6 +10,7 @@
       "@/db/*": ["./packages/server/db/*"],
       "@/server/storage/object-store": ["./apps/worker/src/product/storage.ts"],
       "@/server/email/service": ["./apps/worker/src/product/email.ts"],
+      "@/server/preview/target": ["./apps/worker/src/product/preview.ts"],
       "@/server/*": ["./packages/server/src/*"],
       "@/lib/auth": ["./packages/server/auth.ts"],
       "@/*": ["./apps/web/src/*"]

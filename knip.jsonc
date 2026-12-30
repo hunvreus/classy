@@ -4,7 +4,7 @@
     ".": {
       "vitest": { "entry": ["{test,apps,packages,scripts}/**/*.{test,spec,bench}.?(c|m)[jt]s?(x)"] },
       "entry": [
-        "apps/worker/src/product/{app,database,email,storage,events}.ts",
+        "apps/worker/src/product/{app,database,email,preview,storage,events}.ts",
         "apps/server/src/start.ts",
         "apps/desktop/hosts/{login,main}.tsx",
         "apps/desktop/tauri/ui/editor.tsx",

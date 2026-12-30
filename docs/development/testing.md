@@ -4,7 +4,7 @@ Tests should prove behavior before refactors and catch regressions after cleanup
 
 ## Commands
 
-- `pnpm test` runs the agent CLI, unit and server tests.
+- `pnpm test` runs the agent CLI, unit and server tests. The preview tests run the Worker service in Miniflare with local DNS and HTTP fixtures, so they make no requests to public sites.
 - `pnpm test:sqlite` runs the database suites on a temporary, migrated SQLite database.
 - `pnpm test:d1` runs the same suites against the Worker transaction adapter with a local SQLite binding. It checks staged reads, conditional batches and the 100-parameter limit. Use the Worker integration runs for platform behavior.
 - `pnpm test:agent` checks OAuth with PKCE, revocation, the agent SDK, MCP tools, live events and cursor replay on isolated Node and Worker instances after a web build. Use `node scripts/test/accounts.mjs --access-only` to verify invite acceptance and revocation.

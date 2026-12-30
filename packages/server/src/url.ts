@@ -1,7 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 
-import { ApiError } from '@/server/api'
+import { ApiError } from '@/server/api-error'
 
 export type PublicUrlResolution = {
   addresses: Array<string>

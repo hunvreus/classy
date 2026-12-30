@@ -1,10 +1,11 @@
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest, type RequestOptions } from 'node:https'
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http'
-import { isIP } from 'node:net'
+import { decodeHTMLStrict } from 'entities'
 
 import { createPreviewCache, hasLinkContent, type ImageMeta, type LinkPreview } from '@classy/contracts/preview'
 import { ApiError } from '@/server/api-error'
+import { previewTarget } from '@/server/preview/target'
 import { resolvePublicUrl, type PublicUrlResolution } from '@/server/url'
 
 const linkCache = createPreviewCache<LinkPreview>(500)
@@ -60,7 +61,7 @@ async function requestPublicPreview(
   redirectsRemaining = PREVIEW_MAX_REDIRECTS,
 ): Promise<{ message: IncomingMessage; url: string }> {
   const resolution = await resolvePublicUrl(url)
-  const message = await requestPinnedPublicUrl(resolution, headers)
+  const message = await requestPreview(resolution, headers)
 
   if (!isRedirectStatus(message.statusCode)) {
     return { message, url: resolution.url.toString() }
@@ -75,24 +76,21 @@ async function requestPublicPreview(
   return requestPublicPreview(new URL(location, resolution.url).toString(), headers, redirectsRemaining - 1)
 }
 
-function requestPinnedPublicUrl(
+function requestPreview(
   resolution: PublicUrlResolution,
   headers: Record<string, string>,
 ): Promise<IncomingMessage> {
-  const address = resolution.addresses[0]
   const request = resolution.url.protocol === 'https:' ? httpsRequest : httpRequest
   const options: RequestOptions = {
-    family: isIP(address) || undefined,
+    ...previewTarget(resolution),
     headers: {
       ...headers,
       Host: resolution.url.host,
     },
-    hostname: address,
     method: 'GET',
     path: `${resolution.url.pathname}${resolution.url.search}`,
     port: resolution.url.port || undefined,
     protocol: resolution.url.protocol,
-    servername: resolution.hostname,
   }
 
   return new Promise((resolve, reject) => {
@@ -183,13 +181,20 @@ function chooseTitle(title: string | null, ogTitle: string | null, twitterTitle:
 }
 
 function readMetaContent(html: string, attribute: string, value: string) {
-  const pattern = new RegExp(`<meta[^>]+${attribute}=["']${escapeRegExp(value)}["'][^>]+content=["']([^"']+)["'][^>]*>`, 'i')
-  const reversePattern = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+${attribute}=["']${escapeRegExp(value)}["'][^>]*>`, 'i')
-  return pattern.exec(html)?.[1] || reversePattern.exec(html)?.[1] || null
+  const key = `${attribute}=["']${escapeRegExp(value)}["']`
+  const content = /content=(?:"([^"]*)"|'([^']*)')/.source
+  const pattern = new RegExp(`<meta[^>]+${key}[^>]+${content}[^>]*>`, 'i')
+  const reversePattern = new RegExp(`<meta[^>]+${content}[^>]+${key}[^>]*>`, 'i')
+  const match = pattern.exec(html) ?? reversePattern.exec(html)
+  return decodeText(match?.[1] ?? match?.[2])
 }
 
 function readTagText(html: string, tag: string) {
-  return new RegExp(`<${tag}[^>]*>([^<]+)</${tag}>`, 'i').exec(html)?.[1]?.trim() || null
+  return decodeText(new RegExp(`<${tag}[^>]*>([^<]+)</${tag}>`, 'i').exec(html)?.[1])
+}
+
+function decodeText(text: string | undefined) {
+  return decodeHTMLStrict(text ?? '').trim() || null
 }
 
 function readIconHref(html: string) {
