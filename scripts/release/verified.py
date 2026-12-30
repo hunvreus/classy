@@ -29,14 +29,17 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def verified_run(number, commit):
+def completed_verify_push(run, commit):
     repo = os.environ["GITHUB_REPOSITORY"]
+    return (run["head_sha"] == commit and run["head_branch"] == "main" and run["event"] == "push"
+            and run["repository"]["full_name"] == repo == run["head_repository"]["full_name"]
+            and run["path"] == ".github/workflows/verify.yml" and run["status"] == "completed")
+
+
+def verified_run(number, commit):
     prefix = f"actions/runs/{number}"
     run = api(prefix)
-    if not (run["head_sha"] == commit and run["head_branch"] == "main" and run["event"] == "push"
-            and run["repository"]["full_name"] == repo == run["head_repository"]["full_name"]
-            and run["path"] == ".github/workflows/verify.yml" and run["conclusion"] == "success"
-            and run["status"] == "completed"):
+    if not completed_verify_push(run, commit) or run["conclusion"] != "success":
         raise ValueError("Expected a successful Verify push on main at this exact commit")
     jobs = api(prefix + "/jobs")["jobs"]
     if {job["name"] for job in jobs if job["conclusion"] == "success"} != JOBS:

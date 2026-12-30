@@ -14,8 +14,83 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/release"))
 import prepare
 import publish
+import retry_macos
 import signer
 import verified
+
+
+class MacRunnerRecovery(unittest.TestCase):
+    def setUp(self):
+        repo = {"full_name": "owner/classy"}
+        self.enterContext(patch.dict(os.environ, GITHUB_REPOSITORY=repo["full_name"]))
+        self.run_info = dict(id=42, repository=repo, head_repository=repo, path=".github/workflows/verify.yml",
+                             event="push", head_branch="main", head_sha="abc", run_attempt=1,
+                             status="completed", conclusion="failure")
+        self.jobs = [dict(name=name, head_sha="abc", run_id=42, run_attempt=1, status="completed",
+                          conclusion="success") for name in sorted(verified.JOBS)]
+        self.mac = next(job for job in self.jobs if job["name"] == "macos")
+        self.mac.update(id=73, conclusion="cancelled", steps=[], runner_id=0, runner_name="", labels=["macos-15"])
+        self.annotations = [
+            dict(annotation_level="failure", message="The job was not acquired by Runner of type hosted even after multiple attempts"),
+            dict(annotation_level="notice", message="Due to capacity constraints, jobs may experience longer queue times."),
+        ]
+        self.responses = {
+            "actions/runs/42": self.run_info,
+            "actions/runs/42/jobs?filter=latest": dict(total_count=len(self.jobs), jobs=self.jobs),
+            "check-runs/73/annotations?per_page=100": self.annotations,
+            "git/ref/heads/main": {"object": {"sha": "abc"}},
+        }
+        self.enterContext(patch.object(retry_macos, "api", side_effect=self.responses.__getitem__))
+        self.post = self.enterContext(patch.object(retry_macos.subprocess, "run"))
+
+    def test_retries_only_the_unassigned_mac_job_and_stops_at_five_attempts(self):
+        for attempt in range(1, 7):
+            self.run_info["run_attempt"] = attempt
+            for job in self.jobs:
+                job["run_attempt"] = attempt
+            self.post.reset_mock()
+            retry_macos.retry(42, attempt, "abc")
+            if attempt < 5:
+                self.post.assert_called_once_with("gh api --method POST repos/owner/classy/actions/jobs/73/rerun".split(),
+                                                  check=True, timeout=30)
+            else:
+                self.post.assert_not_called()
+
+    def test_never_retries_other_runs_or_stale_events(self):
+        for change in [dict(id=9), dict(head_sha="old"), dict(head_branch="topic"), dict(event="pull_request"),
+                       dict(head_repository={"full_name": "fork/classy"}), dict(path=".github/workflows/release.yml"),
+                       dict(status="queued"), dict(conclusion="cancelled"), dict(run_attempt=2)]:
+            with self.subTest(change=change), patch.dict(self.run_info, change):
+                retry_macos.retry(42, 1, "abc")
+                self.post.assert_not_called()
+        self.responses["git/ref/heads/main"]["object"]["sha"] = "new"
+        retry_macos.retry(42, 1, "abc")
+        self.post.assert_not_called()
+
+    def test_does_not_repeat_a_post_after_losing_the_response(self):
+        self.post.side_effect = subprocess.TimeoutExpired("gh", 30)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            retry_macos.retry(42, 1, "abc")
+        self.post.assert_called_once()
+
+    def test_requires_complete_checks_and_an_explicit_capacity_failure(self):
+        other = next(job for job in self.jobs if job != self.mac)
+        for job, change in [(self.mac, dict(conclusion="failure")), (self.mac, dict(steps=[{"number": 1}])),
+                            (self.mac, dict(runner_id=1)), (self.mac, dict(runner_name="assigned")),
+                            (self.mac, dict(labels=["self-hosted"])), (self.mac, dict(run_attempt=2)),
+                            (other, dict(conclusion="failure")), (other, dict(name="unknown")),
+                            (other, dict(status="in_progress")), (other, dict(head_sha="old")),
+                            (other, dict(run_id=99)),
+                            (self.responses["actions/runs/42/jobs?filter=latest"], dict(total_count=8))]:
+            with self.subTest(change=change), patch.dict(job, change):
+                retry_macos.retry(42, 1, "abc")
+                self.post.assert_not_called()
+        manual = dict(annotation_level="failure", message="Cancelled by a maintainer")
+        full_page = self.annotations + self.annotations[1:] * 98
+        for annotations in [[], [manual], self.annotations[1:], self.annotations + [manual], full_page]:
+            self.responses["check-runs/73/annotations?per_page=100"] = annotations
+            retry_macos.retry(42, 1, "abc")
+            self.post.assert_not_called()
 
 
 class ReleaseFlow(unittest.TestCase):

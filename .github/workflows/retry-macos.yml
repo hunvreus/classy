@@ -1,0 +1,44 @@
+name: Retry unassigned Mac
+on:
+  # A job can only be requeued after Verify finishes. Only trust a push to our own main branch.
+  workflow_run:
+    workflows: [Verify]
+    branches: [main]
+    types: [completed]
+
+permissions: {}
+concurrency:
+  group: retry-macos-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: Check Mac runner availability
+    if: >-
+      github.repository == 'hunvreus/classy' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_sha == github.sha &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write # Read Verify jobs and requeue only the unassigned job.
+      checks: read # Confirm the runner allocation failure annotation.
+      contents: read # Read trusted scripts and recheck the main branch tip.
+    steps:
+      # Use the default branch revision from workflow_run. Do not consume PR refs, caches or artifacts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/release/retry_macos.py
+            /scripts/release/verified.py
+      - name: Check the failed attempt and retry only an unassigned Mac job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_RUN_ID: ${{ github.event.workflow_run.id }}
+          VERIFY_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python3 -B scripts/release/retry_macos.py

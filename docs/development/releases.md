@@ -45,6 +45,7 @@ The command waits for Verify and checks the artifact hashes. It signs the two Ma
 
 #### Recover from interruptions
 
+- If GitHub cannot assign a Mac runner, [Retry unassigned Mac](../../.github/workflows/retry-macos.yml) can requeue just that job, up to five total Verify attempts. It requires the current `main` push, all four other jobs passing, zero Mac steps and GitHub's runner allocation error. It ignores pull requests, tag builds, manual cancellations and test failures. Check the original Verify run for the result. If capacity is still unavailable, wait and rerun only the canceled Mac job there. Signing still requires every job and package from the same successful run.
 - If Verify packages expire before tagging, rerun all Verify jobs for that exact commit. Preparation uses the newest unexpired upload of each package. After tagging, keep the original artifacts. If they expire before publication, prepare a new patch release instead of replacing the tag.
 - Run the same preparation command again to resume a submitted notarization or partial draft upload. It waits up to 20 minutes for a pending Apple result. Keep `.output/releases` until publication. An unconfirmed Apple upload needs inspection in Xcode before another submission. A different tag manifest or changed draft file stops the command.
 - The image push and the registry check each try up to three times. If publishing fails before the release becomes public, resolve the error and rerun only the failed job. Leave the protected tag intact.
