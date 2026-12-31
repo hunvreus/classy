@@ -1,7 +1,115 @@
+import { lineEnd } from './line-endings'
 import { canEdit } from '@/lib/editor/helpers'
 import { syntaxTree } from '@codemirror/language'
-import { EditorSelection, EditorState, Prec } from '@codemirror/state'
-import { EditorView, keymap } from '@codemirror/view'
+import { EditorSelection, EditorState, Prec, type Range } from '@codemirror/state'
+import { Decoration, EditorView, keymap, WidgetType } from '@codemirror/view'
+import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common'
+
+class ListMarker extends WidgetType {
+  constructor(readonly marker: string) {
+    super()
+  }
+  eq(other: ListMarker) {
+    return this.marker === other.marker
+  }
+  toDOM() {
+    const span = document.createElement('span')
+    span.className = 'cm-preview-marker'
+    span.textContent = this.marker
+    return span
+  }
+  ignoreEvent() {
+    return false
+  }
+}
+
+class Checkbox extends WidgetType {
+  constructor(
+    readonly checked: boolean,
+    readonly editable: boolean,
+    readonly label: string,
+  ) {
+    super()
+  }
+  eq(other: Checkbox) {
+    return other.checked === this.checked && other.editable === this.editable && other.label === this.label
+  }
+  updateDOM(wrapper: HTMLElement) {
+    const input = wrapper.firstElementChild
+    if (!(input instanceof HTMLInputElement)) return false
+    input.checked = this.checked
+    input.disabled = !this.editable
+    input.setAttribute('aria-label', this.label || 'Task completed')
+    return true
+  }
+  toDOM(view: EditorView) {
+    const input = document.createElement('input')
+    input.type = 'checkbox'
+    const wrapper = document.createElement('span')
+    wrapper.className = 'cm-task-marker'
+    wrapper.append(input)
+    this.updateDOM(wrapper)
+    // Firefox also inserts Space at the editor selection for a nested checkbox.
+    input.onkeydown = (event) => {
+      if (event.key !== ' ') return
+      event.preventDefault()
+      if (!event.repeat) input.click()
+    }
+    input.onchange = () => {
+      toggleTask(view, view.posAtDOM(wrapper))
+    }
+    return wrapper
+  }
+}
+
+const markers = new Set(['ListMark', 'TaskMarker', 'QuoteMark', 'HeaderMark'])
+
+// The visible text and the editing commands must agree about which spaces
+// belong to a marker. Only a list marker consumes all subsequent indentation.
+function markerEnd(state: EditorState, node: SyntaxNode) {
+  const { name, to } = node
+  if (name === 'HeaderMark' && !node.parent?.name.startsWith('ATXHeading')) return to
+  if (name !== 'ListMark') return to + Number(state.sliceDoc(to, to + 1) === ' ')
+  const line = state.doc.lineAt(to)
+  return to + (/^[ \t]*/.exec(line.text.slice(to - line.from))?.[0].length ?? 0)
+}
+
+type Marker = { from: number; to: number; widget?: WidgetType; line?: Range<Decoration> }
+
+export function blockMarker(state: EditorState, ref: SyntaxNodeRef): Marker | undefined {
+  if (!markers.has(ref.name)) return
+  const { name, from, node } = ref
+  const to = markerEnd(state, node)
+  if (name === 'HeaderMark') return { from, to }
+  const line = state.doc.lineAt(from)
+  if (name === 'TaskMarker') {
+    const label = state.sliceDoc(node.to, line.to).trim()
+    const checked = state.sliceDoc(from + 1, from + 2) !== ' '
+    return { from, to, widget: new Checkbox(checked, canEdit(state), label) }
+  }
+  const before = state.sliceDoc(line.from, from)
+  if (name === 'QuoteMark') {
+    const quote = Decoration.line({ class: 'cm-preview-quote' })
+    return { from, to, line: before.includes('>') ? undefined : quote.range(line.from) }
+  }
+  // In a quoted list the quote owns its own space. Hide just the list indent.
+  const offset = before.lastIndexOf('>') + 1
+  const start = offset ? offset + Number(before[offset] === ' ') : 0
+  const indent = before.slice(start)
+  if (/\S/.test(indent)) return
+  const task = node.parent?.getChild('Task')?.getChild('TaskMarker')
+  const mark = state.sliceDoc(from, node.to)
+  const ordered = /^\d/.test(mark)
+  const width = ordered && !task ? Math.max(1.75, mark.length * 0.65 + 0.5) : 1.5
+  const padding = indent.replace(/\t/g, '    ').length * 0.5
+  const style = '--marker-width:' + width + 'em;--list-offset:' + padding + 'em'
+  return {
+    from: line.from + start,
+    to,
+    widget: task ? undefined : new ListMarker(ordered ? mark : '•'),
+    line: Decoration.line({ attributes: { class: 'cm-preview-list', style } }).range(line.from),
+  }
+}
 
 // Read actual Markdown nodes so identical text inside a code block stays editable.
 function prefix(state: EditorState, pos: number) {
@@ -17,7 +125,7 @@ function prefix(state: EditorState, pos: number) {
     to: line.to,
     enter(node) {
       if (node.from < line.from || node.from > line.to) return
-      if (!['ListMark', 'TaskMarker', 'QuoteMark', 'HeaderMark'].includes(node.name)) return
+      if (!markers.has(node.name)) return
       if (node.name === 'HeaderMark' && !node.node.parent?.name.startsWith('ATXHeading')) return
       if (node.name === 'HeaderMark' && node.from !== node.node.parent?.from) {
         closing = node.from
@@ -27,9 +135,7 @@ function prefix(state: EditorState, pos: number) {
       if (node.name === 'TaskMarker') task = node.from
       else start = end
       kind = node.name
-      end = node.to
-      if (kind === 'ListMark') end += state.sliceDoc(end, line.to).match(/^[ \t]*/)?.[0].length ?? 0
-      else if (state.sliceDoc(end, end + 1) === ' ') end++
+      end = markerEnd(state, node.node)
     },
   })
   return kind ? { start, end, kind, line, closing, task } : null
@@ -57,7 +163,7 @@ function editStart(view: EditorView, enter: boolean) {
     const underline = heading.getChild('HeaderMark')
     if (!underline) return false
     const previous = state.doc.lineAt(underline.from - 1)
-    const from = previous.to - Number(previous.text.endsWith('\r'))
+    const from = lineEnd(previous)
     view.dispatch({ changes: { from, to: underline.to }, userEvent: 'delete.backward' })
     return true
   }
@@ -81,7 +187,7 @@ function editStart(view: EditorView, enter: boolean) {
   const changes = [{ from: start, to: end }]
   if (closing !== undefined && kind === 'HeaderMark') {
     const space = Number(state.sliceDoc(closing - 1, closing) === ' ')
-    changes.push({ from: Math.max(end, closing - space), to: line.to - Number(line.text.endsWith('\r')) })
+    changes.push({ from: Math.max(end, closing - space), to: lineEnd(line) })
   }
   view.dispatch({
     changes,
@@ -134,7 +240,7 @@ export const liveBlocks = [
           if (!block || main.head !== block.end || block.line.number === 1) return false
           const previous = state.doc.line(block.line.number - 1)
           view.dispatch({
-            selection: { anchor: previous.to - Number(previous.text.endsWith('\r')) },
+            selection: { anchor: lineEnd(previous) },
             scrollIntoView: true,
             userEvent: 'select',
           })

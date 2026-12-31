@@ -4,12 +4,49 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- In Visual, right-click a cell and choose **Delete table**, or select the table with the keyboard and press Backspace or Delete.
+- Agents can find the REST and MCP endpoints, setup guides and authentication metadata at `/.well-known/api-catalog`.
+
 ### Changed
 
+- In Visual, select text for **Inline math** or type `/math` for a full-width **Math block**. Hover over a formula to highlight it like code and click to edit its LaTeX with a live preview. Markdown always shows the code background and dimmed delimiters.
+- Imports group notes by folder even when files are interleaved in the archive. The report keeps its original order.
+- Typing and moving the cursor in long notes do less work, especially with many tables, footnotes or headings in the table of contents.
+- HTML downloads and printouts include Properties and accessible wiki images.
+- A small **+** on the left or top edge of a table lets you insert rows and columns at the highlighted divider. Tables now use the full text width with no extra gap below.
+- Filenames in the breadcrumb now use the same color as folder names.
+- Shared Classy links show the full app icon on the editor’s dark background.
 - Signed-in home and note links load the profile and destination together. New notes can open for editing as soon as creation finishes.
 
 ### Fixed
 
+- Invalid fields keep a red border and show a red ring only while focused. Formula errors now explain common LaTeX mistakes and distinguish them from rendering failures.
+- Ghost buttons in popovers, dialogs and sheets now show the same hover highlight as menu items, including **Cancel** and the close icon.
+- Equations line up at alignment markers, with distinct columns in matrices and cases. Inline math uses a single-line input. Long formulas scroll within the space available so the actions stay reachable on small screens.
+- Type `$$` on an empty line to start a math block. Blank lines keep their shading in Markdown. In Visual, arrow keys select the whole equation. Moving past it or editing it skips the hidden fences of adjacent code blocks.
+- On self-hosted Node servers, the browser keeps a draft until the server saves the matching text.
+- Correcting an oversized or invalid Markdown file lets Drive sync it again. A rejected resolution keeps the conflict open for review.
+- Interrupted renames and moves retry link repairs for files and folders, even if another entry takes the old path.
+- Reopening a note after a large offline insertion preserves comment highlights on unchanged text.
+- A note can reconnect even if the network returns before the first editor frame.
+- Cutting a footnote reference keeps its definition. Footnote drafts survive edits by others and flag changes to the same definition.
+- Unsent comments and replies survive dismissal while the workspace stays open. Hiding the comment button keeps its shortcut available.
+- Turning off file previews shows a link for available images. Arrow keys at the start or end of a note leave a selected image intact when you type.
+- Open file and language pickers follow unrelated edits. Enter continues lists after links, and editing Properties preserves a leading byte order mark.
+- A fast device clock no longer hides a lock or move. If a note becomes read-only before the browser can save a draft, you can copy the Markdown or retry.
+- In Visual, Left Arrow from below a table enters the last cell in one press. Typing there preserves the line break after the grid, including tables without outer pipes.
+- Up and Down enter visible cells and move out of a selected table. Select All stays within the table until you deliberately select the whole note.
+- Typing, including with an input method, or pressing Enter after one Backspace below a table keeps the table. You can delete a final table directly below Properties.
+- Word and line navigation stay off hidden table borders. Removing a heading or list marker below a table keeps the text in its own paragraph.
+- Typing, pasting or dropping text in a cell keeps columns intact. Dropping a file over a table places it above or below the grid.
+- The table insertion button stays available after scrolling. A collaborator editing the final cell no longer pulls a caret below the table back inside.
+- Row and column changes keep positions in untouched cells. Undo excludes remote edits even when the update has no origin label.
+- Tab and Shift+Tab move between header cells even directly below Properties. Up and Down move through wrapped text before a divider.
+- Undoing a row or column change, a grid paste, clearing selected cells or leaving a table with Cmd+Enter or Ctrl+Enter preserves your previous typing.
+- A new workspace note takes focus once. Returning to it no longer moves the cursor to the end.
+- Visual keeps tables intact when you type or paste immediately after them. Backspace below a table selects it before a second press removes it.
 - Locking or unlocking a note keeps your place, preserves loaded images and leaves table widths and borders intact.
 - External link and image previews work on Cloudflare Workers. Link cards display apostrophes and ampersands correctly.
 - Returning to a recently edited note can reuse the live connection after a fresh permission check, avoiding a second save and reconnect.

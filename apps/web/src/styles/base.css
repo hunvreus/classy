@@ -27,6 +27,11 @@
   }
 }
 
+/* Only focus supplies the ring width. A blurred invalid field keeps its border. */
+@utility field-invalid {
+  @apply border-destructive ring-destructive/22;
+}
+
 @utility scrollbar {
   --scrollbar-size: 1rem;
   --scrollbar-padding: 4px;

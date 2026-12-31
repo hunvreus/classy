@@ -135,7 +135,7 @@ export function DocumentHeader({
               <span aria-hidden="true" className="opacity-50">/</span>
             </div>
           )}
-          {filename && <h1 className="min-w-0 truncate px-1 text-sm font-medium text-foreground" title={title ?? filename}>{filename}</h1>}
+          {filename && <h1 className="min-w-0 truncate px-1 text-sm font-medium text-muted-foreground" title={title ?? filename}>{filename}</h1>}
           {back}
         </>
       }>

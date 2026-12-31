@@ -1,3 +1,8 @@
 # https://www.robotstxt.org/robotstxt.html
 User-agent: *
 Disallow:
+
+# Connection instructions: /llms.txt
+# API routes: /llms-full.txt
+# Agent manifest: /.well-known/agent.json
+# API catalog: /.well-known/api-catalog

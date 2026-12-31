@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 import { volume } from '../../apps/server/src/storage'
-import { reconcile } from '@classy/contracts/merge'
+import { patchText, reconcile, replacementEdits } from '@classy/contracts/merge'
 import { digest, Room } from '../../packages/server/src/drive/room'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -46,6 +46,23 @@ describe('drive publication', () => {
       .toBe('Budget 20\r\n  \r\nMonday\r\n')
     expect(reconcile(base, base.replace('10', '20'), base.replace('10', '30'))).toBeNull()
     expect(reconcile('abc', 'aXbc', 'aYbc')).toBeNull()
+  })
+
+  it('keeps unchanged text identities between large edits and never splits a surrogate pair', () => {
+    const doc = new Y.Doc()
+    const text = doc.getText('content')
+    const before = '😀 before\r\nanchored text\r\nafter 😀'
+    text.insert(0, before)
+    const anchor = Y.createRelativePositionFromTypeIndex(text, before.indexOf('anchored'))
+    const next = '😁 ' + 'a'.repeat(1100) + '\r\nanchored text\r\n' + 'b'.repeat(1100) + ' 😄'
+    patchText(text, next)
+    expect(text.toString()).toBe(next)
+    expect(Y.createAbsolutePositionFromRelativePosition(anchor, doc)?.index).toBe(next.indexOf('anchored'))
+    expect(reconcile(before, before + ' peer', next)).toBeNull()
+    const large = '🔥'.repeat(1300)
+    expect(replacementEdits('left😀right', 'left' + large + 'right'))
+      .toEqual([{ from: 4, to: 6, insert: large }])
+    doc.destroy()
   })
 
   it('reopens evicted handles without losing a pending publication', async () => {

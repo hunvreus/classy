@@ -1,8 +1,9 @@
 import { GFM, Table, type MarkdownConfig } from '@lezer/markdown'
-import { syntaxTree } from '@codemirror/language'
+import { ParseContext, syntaxTree } from '@codemirror/language'
 import type { Range } from '@codemirror/state'
 import { Decoration, type EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { Tag, styleTags, tags } from '@lezer/highlight'
+import { occupiesWholeLines, visualMode } from './helpers'
 
 export const listMarkTag = Tag.define(tags.processingInstruction)
 export const linkMarkTag = Tag.define(tags.processingInstruction)
@@ -10,9 +11,9 @@ export const linkUrlTag = Tag.define(tags.url)
 export const linkTextTag = Tag.define(tags.content)
 export const codeBlockTextTag = Tag.define(tags.content)
 
-// Classy retains CR for Yjs offsets. Give GFM a logical line when matching
-// a table separator, without shifting any subsequent source positions.
-const windowsTables: MarkdownConfig = {
+// Match the GFM rule without trailing spaces or the CR retained for Yjs.
+// Keep the original lines and offsets in the shared document.
+const noteTables: MarkdownConfig = {
   ...Table,
   parseBlock: Table.parseBlock?.map(parser => ({
     ...parser,
@@ -21,17 +22,29 @@ const windowsTables: MarkdownConfig = {
       if (!table) return null
       const next = table.nextLine.bind(table)
       table.nextLine = (context, line, block) => {
-        // Only the separator needs special parsing. Keep later rows linear.
-        table.nextLine = next
+        // Once a rule has been read, a divider ends a valid grid. Otherwise
+        // let Lezer decide whether it underlines a Setext heading.
+        table.nextLine = (cx, row, source) => {
+          if (row.text[row.pos] === '-' && /^-{3,}\s*$/.test(row.text.slice(row.pos)) && table.finish(cx, source)) return true
+          return next(cx, row, source)
+        }
         const text = line.text
         const header = block.content
-        if (!text.endsWith('\r') && !header.endsWith('\r')) return next(context, line, block)
-        line.text = text.replace(/\r$/, '')
+        const pos = line.pos
+        if (!pos && !/\s$/.test(text) && !header.endsWith('\r')) return next(context, line, block)
+        // Lezer slices at line.pos and then counts cells starting at that
+        // offset again. Present one logical rule with the same source start.
+        const start = context.lineStart
+        context.lineStart += pos
+        line.pos = 0
+        line.text = text.slice(pos).trimEnd()
         block.content = header.replace(/\r$/, '')
         try {
           return next(context, line, block)
         } finally {
           block.content = header
+          context.lineStart = start
+          line.pos = pos
           line.text = text
         }
       }
@@ -40,8 +53,40 @@ const windowsTables: MarkdownConfig = {
   })),
 }
 
+export const mathSourceLimit = 8192
+export const mathBlockLimit = mathSourceLimit + 4
+export const mathFence = /^ {0,3}\$\$[ \t]*\r?$/
 const math: MarkdownConfig = {
-  defineNodes: ['InlineMath', 'DisplayMath'],
+  defineNodes: ['InlineMath', { name: 'DisplayMath', block: true }],
+  parseBlock: [{
+    name: 'DisplayMath',
+    after: 'FencedCode',
+    endLeaf(_, line, leaf) {
+      if (line.next !== 36 || !mathFence.test(line.text)) return false
+      // The previous paragraph may already have opened with "$$x".
+      return !leaf.content.startsWith('$$') || leaf.content.includes('$$', 2)
+    },
+    parse(cx, line) {
+      if (line.next !== 36 || !mathFence.test(line.text) || cx.parentType().name !== 'Document') return false
+      // nextLine() cannot rewind. Only consume the block after finding its
+      // closing fence, so an unfinished equation never hides the rest of the note.
+      const doc = ParseContext.get()?.state.doc
+      if (!doc) return false
+      const from = cx.lineStart + line.pos
+      const limit = from + mathBlockLimit
+      for (let n = doc.lineAt(from).number + 1; n <= doc.lines; n++) {
+        const next = doc.line(n)
+        if (next.from >= limit || /^ {0,3}(?:`{3}|~{3})/.test(next.text)) break
+        if (!mathFence.test(next.text)) continue
+        const to = next.from + next.text.trimEnd().length
+        if (to >= limit) break
+        while (cx.lineStart < to && cx.nextLine()) {}
+        cx.addElement(cx.elt('DisplayMath', from, to))
+        return true
+      }
+      return false
+    },
+  }],
   parseInline: [{
     name: 'Math',
     parse(cx, char, pos) {
@@ -49,7 +94,7 @@ const math: MarkdownConfig = {
       const display = cx.char(pos + 1) === 36
       const start = pos + (display ? 2 : 1)
       if (!display && /\s/.test(cx.slice(start, start + 1))) return -1
-      for (let i = start; i < cx.end && i - start < 8192; i++) {
+      for (let i = start; i < cx.end && i - start < mathSourceLimit; i++) {
         const next = cx.char(i)
         if (next === 92) { i++; continue }
         if (!display && next === 10) break
@@ -99,7 +144,7 @@ const notes: MarkdownConfig = {
 export const markdownExtensions = [
   notes,
   math,
-  ...GFM.map(extension => extension === Table ? windowsTables : extension),
+  ...GFM.map(extension => extension === Table ? noteTables : extension),
   {
     props: [
       styleTags({
@@ -116,7 +161,8 @@ export const markdownExtensions = [
 export const markdownDecorations = ViewPlugin.define(view => ({
   decorations: decorate(view),
   update(update: ViewUpdate) {
-    if (update.docChanged || update.viewportChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
+    if (update.docChanged || update.viewportChanged || update.startState.facet(visualMode) !== update.state.facet(visualMode)
+      || syntaxTree(update.startState) !== syntaxTree(update.state)) {
       this.decorations = decorate(update.view)
     }
   },
@@ -124,9 +170,10 @@ export const markdownDecorations = ViewPlugin.define(view => ({
 
 function decorate(view: EditorView) {
   const { doc } = view.state
+  const visual = view.state.facet(visualMode)
   const tree = syntaxTree(view.state)
   const ranges: Range<Decoration>[] = []
-  const code = new Set<number>()
+  const blockLines = new Set<number>()
   let previousLine = 0
   let lastInline = -1
 
@@ -137,25 +184,37 @@ function decorate(view: EditorView) {
     tree.iterate({
       from, to,
       enter(node) {
-        if (node.name === 'InlineCode' && node.from > lastInline) {
+        const formula = node.name === 'DisplayMath' || node.name === 'InlineMath'
+        if (formula) {
+          if (visual) return false
+          const size = node.name === 'InlineMath' ? 1 : 2
+          const block = size === 2 && occupiesWholeLines(doc, node.from, node.to)
+          if (node.from > lastInline) {
+            lastInline = node.from
+            const delimiter = Decoration.mark({ class: 'cm-math-delimiter' })
+            ranges.push(delimiter.range(node.from, node.from + size), delimiter.range(node.to - size, node.to))
+            if (!block) ranges.push(Decoration.mark({ class: 'cm-math-inline' }).range(node.from, node.to))
+          }
+          if (!block) return false
+        } else if (node.name === 'InlineCode' && node.from > lastInline) {
           lastInline = node.from
           ranges.push(Decoration.mark({ class: 'tok-inline-code' }).range(node.from, node.to))
-        }
-        if (node.name !== 'FencedCode' && node.name !== 'CodeBlock') return
+          return false
+        } else if (node.name !== 'FencedCode' && node.name !== 'CodeBlock') return
         const start = doc.lineAt(node.from).number
         const end = doc.lineAt(node.to).number
         for (let n = Math.max(start, first); n <= Math.min(end, last); n++) {
-          if (code.has(n)) continue
-          code.add(n)
+          if (blockLines.has(n)) continue
+          blockLines.add(n)
           const fence = node.name === 'FencedCode' && (n === start || n === end)
-          const cls = fence ? 'cm-fenced-code-line cm-fenced-code-fence' : 'cm-fenced-code-line'
+          const cls = formula ? 'cm-math-line' : fence ? 'cm-fenced-code-line cm-fenced-code-fence' : 'cm-fenced-code-line'
           ranges.push(Decoration.line({ class: cls }).range(doc.line(n).from))
         }
         return false
       },
     })
     for (let n = Math.max(previousLine + 1, first); n <= last; n++) {
-      if (code.has(n)) continue
+      if (blockLines.has(n)) continue
       const line = doc.line(n)
       const indent = listMarkerIndent(line.text)
       if (indent) ranges.push(Decoration.line({

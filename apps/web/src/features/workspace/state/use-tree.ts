@@ -16,6 +16,7 @@ import { workspaceQueries } from './queries'
 import { markPerf } from '@/lib/perf'
 import { parseWorkspaceEvent } from '@/lib/workspace/events'
 import {
+  noteTimestamp,
   upsertById,
   upsertNoteReplacingOptimistic,
 } from '@/features/workspace/state/tree-state'
@@ -216,9 +217,10 @@ export function applyWorkspaceEvent(
       queryKeys.workspaceEntries(workspaceId),
       current => {
         const index = current?.notes.findIndex(note => note.id === noteId) ?? -1
-        if (!current || index === -1 || current.notes[index].updatedAt >= updatedAt) return current
+        if (!current || index === -1 || noteTimestamp(current.notes[index]) >= updatedAt) return current
         const notes = current.notes.slice()
-        notes[index] = { ...notes[index], updatedAt }
+        const { serverUpdatedAt: _, ...entry } = notes[index]
+        notes[index] = { ...entry, updatedAt }
         return { ...current, notes }
       },
     )
@@ -323,11 +325,7 @@ export function applyWorkspaceEvent(
         return current
       }
 
-      return {
-        ...current,
-        ...event.entry,
-        content: current.content,
-      }
+      return { ...event.entry, content: current.content }
     })
   }
 }

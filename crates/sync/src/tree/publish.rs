@@ -65,10 +65,7 @@ fn select(root: &Path, selected: &Path, tree: &Manifest) -> Result<Pending> {
         .context("Create this folder in Classy before publishing")?;
     let folder = directory(root, &parts)?;
     let text = read_file(&folder.join(&path))?.context("File missing")?;
-    ensure!(
-        !text.contains('\0') && text.encode_utf16().count() <= 128_000,
-        "Invalid or oversized Markdown"
-    );
+    validate_markdown(&text)?;
     Ok(Pending {
         parents: parts,
         request: Create {

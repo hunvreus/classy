@@ -120,7 +120,8 @@ export function ThreadCard({
             }}
             onSubmit={async () => {
               setSending(true);
-              if (await onSubmit(reply)) setReply("");
+              // Reopening a composer during a slow save can start a newer draft.
+              if (await onSubmit(reply) && (!replyBuffer || replyBuffer.current === reply)) setReply("");
               setSending(false);
             }}
             placeholder={composerPlaceholder}

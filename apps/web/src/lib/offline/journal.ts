@@ -83,7 +83,7 @@ export function createJournal(user: string, note: string, workspace: string, ini
   let lastOp: string | undefined
   const cache = (text: string) => void remember(noteTextPath(note), text, user).catch(() => undefined)
   cache(initial)
-  function record(text: string, update?: Uint8Array): 'saved' | 'skipped' | JournalFailure {
+  function record(text: string, update?: Uint8Array | 'snapshot'): 'saved' | 'skipped' | JournalFailure {
     // A missing update (especially a delete) can make a valid later Yjs
     // delta incomplete. Fall back to the full text until it is acknowledged.
     if (gap && !update) return 'skipped'
@@ -93,14 +93,14 @@ export function createJournal(user: string, note: string, workspace: string, ini
       if (accountId() !== user) return update ? 'account' : 'skipped'
       const prior = read(user, note)
       const owned = prior && prior.op === lastOp
-      if (update && prior && !owned && prior.text !== previous && prior.text !== text) {
+      if (update && prior && !owned && (update === 'snapshot' || (prior.text !== previous && prior.text !== text))) {
         return 'other-tab'
       }
       if (!update && !owned) {
         cache(text)
       } else {
         const canAppend = complete && (!prior || (owned && prior.edits))
-        const edits = !update ? prior?.edits : canAppend ? pendingEdits(update, prior?.edits) : undefined
+        const edits = !update ? prior?.edits : canAppend && update !== 'snapshot' ? pendingEdits(update, prior?.edits) : undefined
         lastOp = storeUpdate(user, note, {
           workspace, writer, before: prior?.before ?? previous, text,
           pending: prior?.pending, attachments: prior?.attachments,
@@ -140,6 +140,7 @@ export async function acknowledge(user: string, note: string) {
   if (!draft || draft.pending) return
   const endpoint = '/api/sync/files/' + note + '/head'
   const response = await fetch(endpoint, { cache: 'no-store', headers: { 'X-Classy-Account': user } })
+  if (response.status === 503 && isCurrent(user, note, draft)) return 'busy'
   if (!response.ok) return
   const head = await response.json() as Snapshot
   if (isCurrent(user, note, draft) && head.text === draft.text) {

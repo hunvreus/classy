@@ -13,7 +13,8 @@ import type { CommentDraft, Note, ResolvedCommentAnchor, WorkspaceData, Workspac
 import type { PendingCommentConfirmation } from "../comments/confirm-dialog";
 import { useNoteComments } from "../comments/use-note-comments";
 import { ContentsTab } from "../details/details-sidebar-contents";
-import { WorkspaceEditor } from "../editor";
+import { WorkspaceEditor, type NoteFocusRequest } from "../editor";
+import { commentBuffer } from "../editor/comment-drafts";
 import type { PresenceUser } from "../editor/collab-utils";
 import { MarkdownFileInfo } from "../files/file-info";
 import type { NoteActionHandlers } from "../notes/actions";
@@ -34,7 +35,7 @@ const CommentConfirmationDialog = lazy(() =>
 );
 
 export type NoteOptions = {
-  focusRequest: { noteId: string; version: number } | null;
+  focusRequest: NoteFocusRequest | null;
   preferences: EditorPreferences;
   mode: ReturnType<typeof useNoteMode>;
   user: WorkspaceUser;
@@ -47,6 +48,7 @@ export type NoteOptions = {
 };
 
 type NoteContentProps = NoteOptions & {
+  replies: Map<string, string>;
   data: WorkspaceData;
   note: Note;
   notice?: ReactNode;
@@ -69,7 +71,7 @@ function useHeadingRequest(path: string) {
 // The workspace keys this subtree by note. Comment drafts, presence, anchors and
 // the editor ref must all belong to the same document for their entire lifetime.
 export default function NoteContent({
-  data, note, notice, details, actions, focusRequest, preferences, mode, user, onChangeNote,
+  data, note, notice, details, actions, replies, focusRequest, preferences, mode, user, onChangeNote,
 }: NoteContentProps) {
   const view = useRef<EditorView>(null);
   const notePath = `/${data.workspace.handle}/notes/${note.id}`;
@@ -80,6 +82,8 @@ export default function NoteContent({
   const [activeCommentThreadId, setActiveCommentThreadId] = useState<string | null>(null);
   const [commentScrollTarget, setCommentScrollTarget] = useState<{ threadId: string; version: number } | null>(null);
   const [commentDraft, setCommentDraft] = useState<CommentDraft | null>(null);
+  const replyBuffer = useMemo(() => commentBuffer(replies, note.id, commentDraft, activeCommentThreadId),
+    [replies, note.id, commentDraft, activeCommentThreadId]);
   const [pendingCommentConfirmation, setPendingCommentConfirmation] =
     useState<PendingCommentConfirmation | null>(null);
   const [presenceUsers, setPresenceUsers] = useState<Array<PresenceUser>>([]);
@@ -190,17 +194,8 @@ export default function NoteContent({
   }, []);
   const selectCommentThreadFromMenu = useCallback((threadId: string) => {
     setCommentDraft(null);
-    setActiveCommentThreadId((currentThreadId) => {
-      if (currentThreadId === threadId) {
-        return currentThreadId;
-      }
-
-      setCommentScrollTarget((current) => ({
-        threadId,
-        version: (current?.version ?? 0) + 1,
-      }));
-      return threadId;
-    });
+    setActiveCommentThreadId(threadId);
+    setCommentScrollTarget(current => ({ threadId, version: (current?.version ?? 0) + 1 }));
   }, []);
   const cancelCommentDraft = useCallback(() => {
     setCommentDraft(null);
@@ -298,6 +293,7 @@ export default function NoteContent({
             activeCommentThreadId={activeCommentThreadId}
             commentable={canComment}
             commentDraft={commentDraft}
+            replyBuffer={replyBuffer}
             commentScrollTarget={commentScrollTarget}
             comments={comments}
             editable={editable}

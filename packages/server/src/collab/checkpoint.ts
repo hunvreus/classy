@@ -9,8 +9,8 @@ import type { ActorRef } from '@/server/actors'
 import { publishSettledText } from '@/server/agents/events'
 import { ApiError } from '@/server/api-error'
 import { rewriteGuard } from './access'
-import { queueRename } from '@/server/refs/rename'
 import { indexCheckpoint } from '@/server/refs/indexing'
+import { queueRename } from '@/server/refs/queue'
 import { availableEntryName } from '@/server/workspace/names'
 import { publishWorkspaceEvent } from '@/server/workspace/events'
 import { agentVersionActor, maybeInsertEditVersion, userVersionActor, type VersionActorInput } from '@/server/workspace/history'
@@ -131,7 +131,7 @@ export async function commitCheckpoint(input: Checkpoint) {
     if (!versionId && options?.edits.length) {
       await insertEditBufferRows(tx, { edits: options.edits, noteId, workspaceId: note.workspaceId })
     }
-    if (nameChanged) await queueRename(tx, next, actor)
+    if (nameChanged) await queueRename(tx, { workspaceId: note.workspaceId, noteId, name, actor })
     return { changed: true as const, next, contentChanged, nameChanged, notifyRefs, versionId }
   })
   if (!result?.changed) return result

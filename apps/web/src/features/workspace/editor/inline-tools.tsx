@@ -27,9 +27,10 @@ export function InlineTools({
 }: { files?: FilePickerOptions; request: InlineRequest | null; close: () => void }) {
   useEffect(() => {
     if (!request) return
-    const { dom } = request.view
+    const { view } = request.target
+    const { dom } = view
     dom.dataset.inlineTools = 'true'
-    if (hasHoverTooltips(request.view.state)) request.view.dispatch({ effects: closeHoverTooltips })
+    if (hasHoverTooltips(view.state)) view.dispatch({ effects: closeHoverTooltips })
     return () => {
       delete dom.dataset.inlineTools
     }

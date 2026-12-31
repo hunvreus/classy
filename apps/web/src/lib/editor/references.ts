@@ -1,14 +1,21 @@
 import { syntaxTree } from '@codemirror/language'
 import type { EditorState } from '@codemirror/state'
 import type { SyntaxNode, Tree } from '@lezer/common'
+import { markdownQuery } from './helpers'
+import { blockRevision } from './incremental-markdown'
 
 type Footnote = { number: number; definition: number; body: number; end: number; uses: number[] }
 type References = { links: Map<string, string>; notes: Map<string, Footnote> }
 const cache = new WeakMap<Tree, References>()
+// Link destinations have no offsets. Only footnotes need positions from
+// the exact tree after an edit above their definitions.
+const destinations = new WeakMap<object, References['links']>()
 
 function key(label: string) {
   return label.trim().replace(/\s+/g, ' ').toLowerCase()
 }
+
+const referenceNodes = markdownQuery('HTMLBlock', 'LinkReference', 'FootnoteDefinition', 'FootnoteRef')
 
 // Definitions may be below the viewport. Reuse the index while the parse tree is unchanged.
 export function references(state: EditorState, tree = syntaxTree(state)) {
@@ -17,30 +24,28 @@ export function references(state: EditorState, tree = syntaxTree(state)) {
   const links = new Map<string, string>()
   const notes = new Map<string, Footnote>()
   const uses = new Map<string, number[]>()
-  tree.iterate({
-    enter(n) {
-      if (['Frontmatter', 'FencedCode', 'CodeBlock', 'HTMLBlock', 'InlineCode'].includes(n.name)) return false
-      if (n.name === 'LinkReference') {
-        const label = n.node.getChild('LinkLabel')
-        const url = n.node.getChild('URL')
-        if (!label || !url) return false
-        const id = key(state.sliceDoc(label.from + 1, label.to - 1))
-        if (!id.startsWith('^') && !links.has(id)) links.set(id, state.sliceDoc(url.from, url.to).replace(/^<|>$/g, ''))
-        return false
-      }
-      if (n.name === 'FootnoteDefinition') {
-        const mark = n.node.getChild('FootnoteMark')!
-        const id = key(state.sliceDoc(n.from + 2, mark.to - 2))
-        const body = mark.to + Number(state.sliceDoc(mark.to, mark.to + 1) === ' ')
-        if (!notes.has(id)) notes.set(id, { number: 0, definition: n.from, body, end: n.to, uses: [] })
-      }
-      if (n.name === 'FootnoteRef') {
-        const id = key(state.sliceDoc(n.from + 2, n.to - 1))
-        const refs = uses.get(id) ?? []
-        refs.push(n.from)
-        uses.set(id, refs)
-      }
-    },
+  referenceNodes(tree, n => {
+    if (n.name === 'HTMLBlock') return false
+    if (n.name === 'LinkReference') {
+      const label = n.node.getChild('LinkLabel')
+      const url = n.node.getChild('URL')
+      if (!label || !url) return false
+      const id = key(state.sliceDoc(label.from + 1, label.to - 1))
+      if (!id.startsWith('^') && !links.has(id)) links.set(id, state.sliceDoc(url.from, url.to).replace(/^<|>$/g, ''))
+      return false
+    }
+    if (n.name === 'FootnoteDefinition') {
+      const mark = n.node.getChild('FootnoteMark')!
+      const id = key(state.sliceDoc(n.from + 2, mark.to - 2))
+      const body = mark.to + Number(state.sliceDoc(mark.to, mark.to + 1) === ' ')
+      if (!notes.has(id)) notes.set(id, { number: 0, definition: n.from, body, end: n.to, uses: [] })
+    }
+    if (n.name === 'FootnoteRef') {
+      const id = key(state.sliceDoc(n.from + 2, n.to - 1))
+      const refs = uses.get(id) ?? []
+      refs.push(n.from)
+      uses.set(id, refs)
+    }
   })
   let number = 0
   for (const [id, positions] of uses) {
@@ -50,6 +55,7 @@ export function references(state: EditorState, tree = syntaxTree(state)) {
   for (const note of notes.values()) if (!note.number) note.number = ++number
   const result = { links, notes }
   cache.set(tree, result)
+  destinations.set(blockRevision(tree), links)
   return result
 }
 
@@ -60,7 +66,8 @@ export function referenceHref(state: EditorState, node: SyntaxNode) {
   const id = label && label.to > label.from + 2
     ? state.sliceDoc(label.from + 1, label.to - 1)
     : state.sliceDoc(start.to, end.from)
-  return references(state).links.get(key(id))
+  const links = destinations.get(blockRevision(syntaxTree(state))) ?? references(state).links
+  return links.get(key(id))
 }
 
 export function markdownLinkAt(state: EditorState, pos: number) {

@@ -43,3 +43,18 @@ export function createCommentDraftFromYjsSelection({
     selectedText,
   };
 }
+
+// Relative anchors identify the same selection after a peer inserts text above it.
+// Only nonempty, unsent text lives in the workspace's private in-memory map.
+export function commentBuffer(replies: Map<string, string>, noteId: string, draft: CommentDraft | null, threadId: string | null) {
+  if (!draft && !threadId) return;
+  const key = draft ? [noteId, draft.anchorStart, draft.anchorEnd] : [noteId, threadId];
+  const id = JSON.stringify(key);
+  return {
+    get current() { return replies.get(id) ?? ""; },
+    set current(value: string) {
+      if (value) replies.set(id, value);
+      else replies.delete(id);
+    },
+  };
+}

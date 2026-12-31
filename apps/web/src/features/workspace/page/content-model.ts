@@ -48,12 +48,10 @@ export function trashItemFromNote(note: Note): TrashItem {
 }
 
 function countWords(value: string) {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return 0;
-  }
-
-  return trimmed.split(/\s+/).length;
+  const words = /\S+/g;
+  let count = 0;
+  while (words.test(value)) count++;
+  return count;
 }
 
 export function workspaceLinkTargets({ notes, folders, files, workspace }: WorkspaceData): WikilinkTarget[] {

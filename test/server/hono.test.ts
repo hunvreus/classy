@@ -36,12 +36,28 @@ describe('Hono application', () => {
       expect(manifest.apiBase).toBe(origin + '/api/agent')
       expect(manifest.mcp.url).toBe(origin + '/api/mcp')
       expect((await api.request(manifest.mcp.resourceMetadata)).status).toBe(200)
+      const catalog = await api.request('/.well-known/api-catalog')
+      expect(catalog.status).toBe(200)
+      expect(catalog.headers.get('content-type')).toContain('application/linkset+json')
+      expect((await catalog.json()).linkset).toEqual([
+        {
+          anchor: manifest.apiBase,
+          'service-desc': [{ href: origin + '/.well-known/agent.json', type: 'application/json' }],
+          'service-doc': [{ href: manifest.docs, type: 'text/html' }],
+        },
+        {
+          anchor: manifest.mcp.url,
+          'service-doc': [{ href: manifest.mcp.docs, type: 'text/html' }],
+          'service-meta': [{ href: manifest.mcp.resourceMetadata, type: 'application/json' }],
+        },
+      ])
       for (const path of ['/llms.txt', '/llms-full.txt']) {
         const res = await api.request(path)
         expect(res.headers.get('content-type')).toContain('text/plain')
         const body = await res.text()
         expect(body).toContain(manifest.mcp.url)
         expect(body).toContain(manifest.apiBase + '/me')
+        expect(body).toContain(origin + '/.well-known/api-catalog')
         expect(body).toContain(origin + '/settings/connections')
         expect(body.includes(manifest.endpoints.snapshot)).toBe(path === '/llms-full.txt')
       }

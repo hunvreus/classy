@@ -1,3 +1,4 @@
+import { toTextReplacement } from '@classy/contracts/merge'
 import { eq } from 'drizzle-orm'
 import type { Doc } from 'yjs'
 
@@ -8,7 +9,6 @@ import { agentActorRef, type ActorRef, userActorRef } from '@/server/actors'
 import { canRewrite, roomEditors } from './access'
 import { applyRefRewriteToActiveCollabDoc } from '@/server/collab/invalidation'
 import { captureSnapshot, loadOrCreateDocState, loadYjs } from './snapshot'
-import { toTextReplacement } from './rewrite'
 import { commitCheckpoint } from './checkpoint'
 import { runPendingRename } from '@/server/refs/rename'
 import type { VersionActorInput } from '@/server/workspace/history'
@@ -133,7 +133,7 @@ async function save(
   if (!saved.changed || saved.nameChanged) {
     // A rename can write into another room, which may itself reference this
     // one. Never wait on the other room while holding a serialized writer.
-    const rewrite = () => runPendingRename(noteId)
+    const rewrite = () => runPendingRename('note', noteId)
     if (options.deferRewrite) options.deferRewrite(rewrite)
     else await rewrite()
   }

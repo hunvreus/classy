@@ -48,11 +48,29 @@ export function agentManifest() {
       update: 'PATCH /api/workspaces/{workspaceId}/files/{fileId}',
     },
     limitations: {
-      events: 'agent event streams are in-process in this version',
+      events: 'Event history is limited. Refresh the note snapshot if the event cursor resets.',
     },
     rateLimits: {
       default: '120 requests per minute per token',
     },
+  }
+}
+
+export function apiCatalog() {
+  const { apiBase, docs, mcp } = agentManifest()
+  return {
+    linkset: [
+      {
+        anchor: apiBase,
+        'service-desc': [{ href: new URL('/.well-known/agent.json', apiBase).href, type: 'application/json' }],
+        'service-doc': [{ href: docs, type: 'text/html' }],
+      },
+      {
+        anchor: mcp.url,
+        'service-doc': [{ href: mcp.docs, type: 'text/html' }],
+        'service-meta': [{ href: mcp.resourceMetadata, type: 'application/json' }],
+      },
+    ],
   }
 }
 
@@ -63,6 +81,8 @@ export function agentInstructions(full: boolean) {
     '# Classy',
     '',
     '> Connect to this Markdown workspace with MCP or the REST API. Use the URLs below for this installation.',
+    '',
+    '- [API catalog](' + origin + '/.well-known/api-catalog)',
     '',
     '## Connect with MCP',
     '',

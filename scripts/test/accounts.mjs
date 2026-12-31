@@ -162,12 +162,16 @@ async function exercise(worker, port) {
     if (worker) {
       execFileSync(wrangler, ['d1', 'migrations', 'apply', 'DIRECTORY', ...common], { env })
     }
-    await start(process.argv.some(flag => ['--tree-only', '--packages-only', '--startup-only'].includes(flag)) ? config : interrupted)
+    await start(process.argv.some(flag => ['--tree-only', '--packages-only', '--startup-only', '--editing-only'].includes(flag)) ? config : interrupted)
     const a = await login('alice@classy.test')
     const b = await login('bob@classy.test')
     const workspace = (await req(a, 'workspaces')).workspaces[0].id
     if (process.argv.includes('--startup-only')) {
       return await benchmarkStartup({ origin, req, owner: a, newcomer: b, workspace, until, connect })
+    }
+    if (process.argv.includes('--editing-only')) {
+      const { benchmarkEditing } = await import('./editor-benchmark.mjs')
+      return await benchmarkEditing({ origin, req, owner: a, workspace, until })
     }
     if (process.argv.includes('--editor-only')) {
       assert.ok(!worker && process.env.CLASSY_TAURI_TEST)
@@ -197,7 +201,7 @@ async function exercise(worker, port) {
       assert.equal(readFileSync(join(folder, 'Draft.md'), 'utf8'), 'Edited on disk\r\n')
       return
     }
-    const checkpoints = () => verifyCheckpoints({ cookie: a, guest: b, workspace, req, connect, disconnect, until })
+    const checkpoints = () => verifyCheckpoints({ cookie: a, guest: b, workspace, req, connect, disconnect, until, worker })
     const watch = () => verifyDriveAccess({ origin, workspace, req, owner: a, login })
     if (process.argv.includes('--checkpoints-only')) return await checkpoints()
     if (process.argv.includes('--watch-only')) return await watch()

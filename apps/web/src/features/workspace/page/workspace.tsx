@@ -17,6 +17,7 @@ import { WorkspaceSidebars } from "../sidebars";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { NoteExitDialog } from "./note-exit-dialog";
 import { useNotePersistence } from "@/features/workspace/editor/use-note-persistence";
+import type { NoteFocusRequest } from "@/features/workspace/editor";
 import { TrashPageSkeletonBody, useWorkspaceTrash } from "@/features/workspace/trash";
 import {
   LEFT_SIDEBAR_DEFAULT_OPEN,
@@ -153,7 +154,20 @@ export function Workspace({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [leftSidebarOpen, setLeftSidebarOpen] = useState(LEFT_SIDEBAR_DEFAULT_OPEN);
-  const [editorFocusRequest, setEditorFocusRequest] = useState<{ noteId: string; version: number } | null>(null);
+  const [editorFocusRequest, setEditorFocusRequest] = useState<NoteFocusRequest | null>(null);
+  // A note remounts on every visit. Cancel a pending focus request when
+  // leaving that note or when the user has chosen another control.
+  useLayoutEffect(() => {
+    if (!editorFocusRequest || editorFocusRequest.noteId !== noteId) return;
+    const { dismiss } = editorFocusRequest;
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("focusin", dismiss, true);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("focusin", dismiss, true);
+      dismiss();
+    };
+  }, [editorFocusRequest, noteId]);
   const changeNote = useNotePersistence(queryClient, data?.workspace.id);
   const actions = useWorkspaceActions({
     activeNoteId,
@@ -165,10 +179,10 @@ export function Workspace({
     setExpandedFolders,
     onCreatedNoteReady: (noteId) => {
       markPerf("workspace.note.create.focus-request", { noteId });
-      setEditorFocusRequest((current) => ({
+      setEditorFocusRequest({
         noteId,
-        version: (current?.version ?? 0) + 1,
-      }));
+        dismiss: () => setEditorFocusRequest(current => current?.noteId === noteId ? null : current),
+      });
     },
   });
 

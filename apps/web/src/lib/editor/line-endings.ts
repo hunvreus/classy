@@ -1,9 +1,18 @@
-import { EditorState, type ChangeSpec, type Text } from '@codemirror/state'
+import { EditorState, type ChangeSpec, type Line, type Text } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin } from '@codemirror/view'
 import { ySyncAnnotation } from '@/vendor/y-codemirror-next/y-sync'
 
+// A retained carriage return counts in Y.Text offsets, but lies outside the editable line.
+export function lineEnd(line: Line) {
+  return line.to - Number(line.text.endsWith('\r'))
+}
+
 function windowsLine(doc: Text, number: number) {
   return number > 0 && number < doc.lines && doc.line(number).text.endsWith('\r')
+}
+
+export function lineBreakAt(doc: Text, number: number) {
+  return windowsLine(doc, Math.min(number, doc.lines - 1)) ? '\r\n' : '\n'
 }
 
 function breaks(view: EditorView) {
@@ -41,7 +50,7 @@ export const preserveLineEndings = [
     const fixes: ChangeSpec[] = []
     tr.changes.iterChanges((from, to, start, end, inserted) => {
       const line = doc.lineAt(from)
-      const crlf = windowsLine(doc, Math.min(line.number, doc.lines - 1))
+      const crlf = lineBreakAt(doc, line.number) === '\r\n'
       if (from === line.to && windowsLine(doc, line.number)) {
         // A command can address the middle of CRLF even with atomic cursor motion.
         fixes.push({ from: start - 1, to: start })

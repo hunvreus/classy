@@ -1,4 +1,5 @@
 import { syntaxTree } from '@codemirror/language'
+import { frontmatterNode } from './helpers'
 import { MapMode, StateEffect, StateField, type EditorState, type Transaction } from '@codemirror/state'
 import { readProperties, type EditableProperty, type Property, type PropertyType, type PropertyValue } from './property-values'
 
@@ -18,11 +19,13 @@ export function sameProperty(a: Property, b?: Property) {
 }
 
 function frontmatter(state: EditorState) {
-  const marks = syntaxTree(state).topNode.getChild('Frontmatter')?.getChildren('DashLine')
-  if (marks?.length !== 2) return
+  const node = frontmatterNode(syntaxTree(state))
+  if (!node) return
+  const marks = node.getChildren('DashLine')
+  if (marks.length !== 2) return
   const offset = state.doc.line(2).from
   const last = state.doc.lineAt(marks[1].from)
-  return { offset, source: state.sliceDoc(offset, last.from), length: Math.min(state.doc.length, last.to + 1), end: last.to }
+  return { start: node.from, offset, source: state.sliceDoc(offset, last.from), length: Math.min(state.doc.length, last.to + 1), end: last.to }
 }
 
 export type PropertySession = {
@@ -78,7 +81,7 @@ function applyEdit(session: PropertySession, action: PropertyAction): PropertySe
 
 function reconcile(state: EditorState, previous: PropertySession, tr?: Transaction): PropertySession {
   const header = frontmatter(state)
-  if (header?.source === previous.header?.source && header?.length === previous.header?.length &&
+  if (header?.start === previous.header?.start && header?.source === previous.header?.source && header?.length === previous.header?.length &&
       header?.offset === previous.header?.offset && header?.end === previous.header?.end) return previous
 
   const parsed = header ? readProperties(header.source) : []

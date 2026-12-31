@@ -27,16 +27,19 @@ Object.assign(process.env, {
 
 // Load services only after acquiring the volume and applying migrations.
 const { closeDatabase } = await import('@/db')
-const { handleUpgrade, shutdown, readActiveState } = await import('@/server/collab/runtime')
+const { handleUpgrade, shutdown, readActiveState, checkpointForSync } = await import('@/server/collab/runtime')
 const { runJobs } = await import('@/server/jobs/runner')
 const { deployment } = await import('@/server/deployment')
 const { startSite } = await import('@/server/http/site')
 const { createSyncApi } = await import('@/server/drive/sync')
 const { syncWatch } = await import('./sync-watch')
 const watch = syncWatch()
-const server = startSite(createSyncApi(disk, async noteId => {
-  const state = await readActiveState(noteId)
-  return state.status === 'active' ? state.content : undefined
+const server = startSite(createSyncApi(disk, {
+  checkpoint: checkpointForSync,
+  async liveText(noteId) {
+    const state = await readActiveState(noteId)
+    return state.status === 'active' ? state.content : undefined
+  },
 }))
 // Persistent event streams otherwise keep server.close() waiting after the editor has flushed.
 const eventStreams = new Set<() => void>()

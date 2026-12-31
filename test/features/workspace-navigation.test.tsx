@@ -4,6 +4,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode, SetStateAction } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useNotePersistence } from '@/features/workspace/editor/use-note-persistence'
 import { useRouteNote } from '@/features/workspace/editor/use-route-note'
 import { prefetchNoteRoute } from '@/features/workspace/state/queries'
 import { useWorkspaceVisit } from '@/features/workspace/state/use-workspace-visit'
@@ -69,6 +70,38 @@ describe('workspace navigation', () => {
     }), { wrapper: queryClientWrapper(queryClient) })
     await waitFor(() => expect(result.current.noteUnavailable).toBe(true))
     expect(result.current.routeNote).toBeNull()
+  })
+
+  it('applies fresh lock and move metadata even when the editing clock runs ahead', () => {
+    const now = Date.now()
+    const ahead = new Date(now + 300_000)
+    const entry = note({ id: 'draft', updatedAt: new Date(now - 30_000).toISOString() })
+    const data = workspaceData({ files: [], folders: [], notes: [entry] })
+    const client = createQueryClient()
+    const entries = queryKeys.workspaceEntries(entry.workspaceId)
+    const key = queryKeys.note(entry.workspaceId, entry.id)
+    client.setQueryData(entries, data)
+    client.setQueryData(key, { ...entry, content: '# Draft' })
+    const { result: persist } = renderHook(() => useNotePersistence(client, entry.workspaceId))
+    vi.useFakeTimers({ now: ahead })
+    try {
+      persist.current(entry.id, '# Draft\n\nLocal text')
+    } finally {
+      vi.useRealTimers()
+    }
+    const newer = { ...entry, locked: true, parentFolderId: 'moved', updatedAt: new Date(now).toISOString(),
+      permissions: { ...permissions, canEditContent: false } }
+    const route = (data: WorkspaceData) => useRouteNote({
+      data, loading: false, noteId: entry.id, workspaceId: entry.workspaceId, setExpandedFolders: vi.fn(),
+    })
+    const { result, rerender } = renderHook(route, {
+      initialProps: client.getQueryData<WorkspaceData>(entries)!, wrapper: queryClientWrapper(client),
+    })
+    expect(result.current.routeNote?.updatedAt).toBe(ahead.toISOString())
+    rerender({ ...data, notes: [{ ...entry, locked: true, updatedAt: new Date(now - 60_000).toISOString() }] })
+    expect(result.current.routeNote?.locked).toBe(false)
+    rerender({ ...data, notes: [newer] })
+    expect(result.current.routeNote).toMatchObject({ ...newer, content: '# Draft\n\nLocal text' })
   })
 
   it.each([403, 503])('checks a cached open note as soon as it disappears from the tree (%i)', async status => {

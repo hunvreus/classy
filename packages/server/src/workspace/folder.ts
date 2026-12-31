@@ -9,7 +9,9 @@ import { folderChain } from './path'
 import { actingUserRef as userActorRef } from '@/server/actors'
 import { ApiError } from '@/server/api-error'
 import { retryUniqueName, runUniqueMutation } from '@/server/db-errors'
-import { reconcileFolderRefs } from '@/server/refs/service'
+import { queueRename } from '@/server/refs/queue'
+import { runPendingRename } from '@/server/refs/rename'
+import { restoreFolderRefs } from '@/server/refs/service'
 import {
   requireEntryParent,
   insertFolder,
@@ -49,7 +51,7 @@ export function moveFolderForUser(
 async function changeFolder(
   userId: string, workspaceId: string, folderId: string, change: { name: string } | { parentFolderId: string | null },
 ) {
-  const { before, after, role, accessLevel } = await retryUniqueName(() => db.transaction(async tx => {
+  const { moved, changed, after, role, accessLevel } = await retryUniqueName(() => db.transaction(async tx => {
     const moving = 'parentFolderId' in change
     const { folder, role, accessLevel } = await requireFolderAccess(userId, folderId, moving ? 'full_access' : 'edit', { reader: tx })
     assertResourceWorkspace(folder.workspaceId, workspaceId, 'Folder not found')
@@ -66,13 +68,13 @@ async function changeFolder(
     const updatedAt = new Date().toISOString()
     await tx.update(folders).set({ name, parentFolderId, updatedAt }).where(eq(folders.id, folderId))
     await updateFilePaths(tx, workspaceId, folderId, updatedAt)
-    return { before: folder, after: { ...folder, name, parentFolderId, updatedAt }, role, accessLevel }
+    const moved = folder.parentFolderId !== parentFolderId
+    const changed = moved || folder.name !== name
+    if (changed) await queueRename(tx, { workspaceId, folderId, actor: userActorRef(userId) })
+    return { moved, changed, after: { ...folder, name, parentFolderId, updatedAt }, role, accessLevel }
   }))
-  const moved = before.parentFolderId !== after.parentFolderId
   if (moved) await invalidateCollabResourceAccess({ workspaceId, resourceType: 'folder', resourceId: folderId })
-  if (moved || before.name !== after.name) {
-    await reconcileFolderRefs(userActorRef(userId), workspaceId, folderId, 'move')
-  }
+  if (changed) await runPendingRename('folder', folderId)
   const level = moved && !role ? (await requireFolderAccess(userId, folderId)).accessLevel : accessLevel
   return withFolderMetadata(userId, after, level)
 }
@@ -160,7 +162,7 @@ export async function restoreFolderForUser(userId: string, folderId: string, wor
     await updateFilePaths(tx, workspaceId, folder.id, updatedAt, removedAt)
     return { parentFolderId, name }
   }))
-  await reconcileFolderRefs(userActorRef(userId), folder.workspaceId, folder.id, 'restore')
+  await restoreFolderRefs(userActorRef(userId), folder.workspaceId, folder.id)
 
   return withFolderMetadata(userId, {
     ...folder,

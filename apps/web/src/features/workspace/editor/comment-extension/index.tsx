@@ -80,7 +80,9 @@ function createCommentView(view: EditorView): CommentPopover {
 const commentDecorations = ViewPlugin.define((view) => new CommentDecorations(view), {
   decorations: (plugin) => plugin.decorations,
   eventHandlers: {
-    mousedown(event, view) {
+    click(event, view) {
+      // Wait for native selection so a drag can start inside a highlight.
+      if (event.button !== 0 || !view.state.selection.main.empty) return false;
       const target = event.target instanceof Element
         ? event.target.closest<HTMLElement>("[data-comment-thread-id]")
         : null;
@@ -112,7 +114,8 @@ class CommentDecorations {
     const options = view.state.facet(commentsOptionsFacet);
     this.ytext = options.ydoc?.getText("content") ?? null;
     this.ytextObserver = () => {
-      if (this.disposed || this.refreshTimer) {
+      const { draft, threads } = view.state.facet(commentsOptionsFacet);
+      if (this.disposed || this.refreshTimer || (!draft && !threads.length)) {
         return;
       }
 

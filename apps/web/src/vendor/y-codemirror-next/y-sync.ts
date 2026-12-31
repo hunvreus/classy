@@ -138,7 +138,11 @@ class YSyncPluginValue {
     }
     const ytext = this.conf.ytext
     // Keep discrete editor commands separate from typing on either side.
-    const isolate = update.transactions.some(tr => tr.isUserEvent('input.format') || tr.isUserEvent('input.complete') || tr.isUserEvent('input.drop'))
+    const isolate = update.transactions.some(tr =>
+      tr.isUserEvent('input.format') || tr.isUserEvent('input.complete') ||
+      tr.isUserEvent('input.drop') || tr.isUserEvent('move.drop') ||
+      tr.isUserEvent('input.table') || tr.isUserEvent('input.paste.table') || tr.isUserEvent('delete.selection.table')
+    )
     if (isolate) this.conf.undoManager?.stopCapturing()
     ytext.doc.transact(() => {
       /**

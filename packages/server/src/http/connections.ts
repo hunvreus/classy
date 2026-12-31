@@ -1,6 +1,6 @@
 import { oauthProviderAuthServerMetadata } from '@better-auth/oauth-provider'
 import { Hono } from 'hono'
-import { agentInstructions } from '@/server/agents/discovery'
+import { agentInstructions, apiCatalog } from '@/server/agents/discovery'
 import { renderConsent } from '@/server/agents/consent'
 import { getAuth } from '@/lib/auth'
 import { consentDetails, decideConsent, hostedMcp, mcpResource } from '@/server/agents/oauth'
@@ -11,6 +11,9 @@ export function connections() {
   app.onError((error, c) => handleApiError(error, { request: c.req.raw }))
   app.get('/llms.txt', (c) => c.text(agentInstructions(false)))
   app.get('/llms-full.txt', (c) => c.text(agentInstructions(true)))
+  app.get('/.well-known/api-catalog', (c) => c.body(JSON.stringify(apiCatalog()), 200, {
+    'Content-Type': 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"',
+  }))
   app.get('/.well-known/oauth-authorization-server/api/auth', (c) =>
     oauthProviderAuthServerMetadata(getAuth())(c.req.raw),
   )

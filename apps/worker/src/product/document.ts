@@ -75,8 +75,10 @@ export class Document {
         transaction: fn => ctx.storage.transactionSync(fn),
         async put(hash, text) { await bindings.BYTES.put(hash, text) },
       }, projection),
-    }, async file => (await this.log.load(file)).getText('content').toString(),
-    async input => ({ status: confirmRewrite(await this.rewrite(input)) })))
+    }, {
+      liveText: async file => (await this.log.load(file)).getText('content').toString(),
+      rewrite: async input => ({ status: confirmRewrite(await this.rewrite(input)) }),
+    }))
   }
 
   private serialize<T>(fn: () => Promise<T>, batch?: AccessBatch) {

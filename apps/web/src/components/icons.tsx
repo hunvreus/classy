@@ -12,8 +12,8 @@ import {
   MessageSquareWarningIcon,
   InfoIcon,
   DragDropVerticalIcon,
-  SigmaIcon,
-  PiIcon,
+  Root01Icon,
+  MathIcon,
   SuperscriptIcon,
   SquareActivityIcon,
   ArrowDown02Icon,
@@ -130,8 +130,8 @@ export const MessageSquareWarning = /* @__PURE__ */ icon(MessageSquareWarningIco
 export const InfoCircle = /* @__PURE__ */ icon(InfoIcon, "info");
 export const AlertCircle = /* @__PURE__ */ icon(AlertCircleIcon, "alert-circle");
 export const Grip = /* @__PURE__ */ icon(DragDropVerticalIcon, "grip");
-export const Sigma = /* @__PURE__ */ icon(SigmaIcon, "sigma");
-export const Pi = /* @__PURE__ */ icon(PiIcon, "pi");
+export const InlineMath = /* @__PURE__ */ icon(Root01Icon, "root-01");
+export const MathBlock = /* @__PURE__ */ icon(MathIcon, "math");
 export const Superscript = /* @__PURE__ */ icon(SuperscriptIcon, "superscript");
 export const Activity = /* @__PURE__ */ icon(SquareActivityIcon, "square-activity");
 export const ArrowDown = /* @__PURE__ */ icon(ArrowDown02Icon, "arrow-down-02");

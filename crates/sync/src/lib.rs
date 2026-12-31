@@ -34,9 +34,26 @@ struct Edit {
     text: String,
 }
 
+// Match driveText in packages/contracts/drive.ts. Its UTF-8 round trip
+// strips a leading byte order mark, and the length limit counts UTF-16 units.
+fn validate_markdown(text: &str) -> Result<()> {
+    ensure!(
+        text.encode_utf16().count() <= 128_000,
+        Attention("Shorten the Markdown file to 128,000 characters or fewer.".into())
+    );
+    ensure!(
+        !text.contains('\0') && !text.starts_with('\u{feff}'),
+        Attention(
+            "Remove NUL characters or a leading byte order mark from the Markdown file.".into()
+        )
+    );
+    Ok(())
+}
+
 impl Edit {
-    fn new(base: i64, text: &str, conflict: Option<String>) -> Self {
-        Self {
+    fn new(base: i64, text: &str, conflict: Option<String>) -> Result<Self> {
+        validate_markdown(text)?;
+        Ok(Self {
             action: if conflict.is_some() {
                 "resolve"
             } else {
@@ -47,7 +64,7 @@ impl Edit {
             op: Uuid::new_v4().to_string(),
             base,
             text: text.to_owned(),
-        }
+        })
     }
 }
 
@@ -313,7 +330,7 @@ fn sync(
     let updated = listing.map(|(_, stamp)| stamp);
     let _lock = lock_state(state)?;
     let db = open_replica(state, url)?;
-    let (prior, pending, installing, conflict): (
+    let (prior, pending, installing, mut conflict): (
         Option<String>,
         Option<String>,
         Option<String>,
@@ -339,7 +356,7 @@ fn sync(
         let next: Head = serde_json::from_str(&value)?;
         if resume_install(root, state, old.as_ref(), edit.as_ref(), &next)? {
             db.execute(
-                "UPDATE replica SET head=?,pending=NULL,installing=NULL",
+                "UPDATE replica SET head=?,pending=NULL,installing=NULL,conflict=NULL",
                 [value],
             )?;
             return Ok(());
@@ -390,6 +407,15 @@ fn sync(
     } else {
         None
     };
+    // Older clients could journal text the API rejects before recording a
+    // receipt. Recover the file first, then let its corrected contents win.
+    if let Some(request) = &edit
+        && validate_markdown(&request.text).is_err()
+    {
+        conflict = conflict.or_else(|| request.conflict.clone());
+        db.execute("UPDATE replica SET pending=NULL,conflict=?", [&conflict])?;
+        edit = None;
+    }
     // A tree listing is authoritative for membership. Avoid waking a document
     // room on idle passes when neither its checkpoint nor its local bytes changed.
     if let (Some(stamp), Some(previous)) = (updated, &old)
@@ -401,7 +427,9 @@ fn sync(
     {
         return Ok(());
     }
-    if let Some(id) = conflict {
+    if edit.is_none()
+        && let Some(id) = conflict
+    {
         let remote = get("head")?;
         let prior = old.as_ref().context("Missing local revision")?;
         let review = note_review(root, state, prior, &remote, &id)?;
@@ -415,9 +443,11 @@ fn sync(
             remote.rev,
             local.as_deref().context("Missing local copy")?,
             server_conflict,
-        );
+        )?;
+        // Keep the review ID until acceptance. Local comparisons have no
+        // server conflict in the request to recover after a rejection.
         db.execute(
-            "UPDATE replica SET conflict=NULL,pending=?",
+            "UPDATE replica SET pending=?",
             [serde_json::to_string(&request)?],
         )?;
         edit = Some(request);
@@ -426,7 +456,7 @@ fn sync(
         && let (Some(old), Some(text)) = (&old, &local)
         && old.text != *text
     {
-        let request = Edit::new(old.rev, text, None);
+        let request = Edit::new(old.rev, text, None)?;
         db.execute(
             "UPDATE replica SET pending=?",
             [serde_json::to_string(&request)?],
@@ -439,13 +469,30 @@ fn sync(
         // At most two submissions: the journaled operation, then the snapshot
         // read at the start of this pass if the first receipt proved its base.
         loop {
-            let receipt: Receipt = client
+            let response = client
                 .post(format!("{url}/operations"))
                 .bearer_auth(token)
                 .json(&edit)
-                .send()?
-                .error_for_status()?
-                .json()?;
+                .send()?;
+            // A transport failure can hide a committed edit. Only retire
+            // the request when the server definitively refused the input.
+            if matches!(response.status().as_u16(), 400 | 413 | 422) {
+                db.execute(
+                    "UPDATE replica SET pending=NULL,conflict=coalesce(conflict,?)",
+                    [&edit.conflict],
+                )?;
+                bail!(Attention(format!(
+                    "Save rejected ({}). Check the Markdown file and retry. Local copy retained.",
+                    response.status()
+                )));
+            }
+            if response.status() == reqwest::StatusCode::CONFLICT && edit.conflict.is_some() {
+                // A closed conflict needs a new comparison against the current head.
+                let id = format!("local-{}", edit.op);
+                db.execute("UPDATE replica SET pending=NULL,conflict=?", [&id])?;
+                return Err(note_review(root, state, previous, &get("head")?, &id)?.into());
+            }
+            let receipt: Receipt = response.error_for_status()?.json()?;
             if let Some(id) = receipt.conflict {
                 db.execute("UPDATE replica SET pending=NULL,conflict=?", [&id])?;
                 return Err(note_review(root, state, previous, &get("head")?, &id)?.into());
@@ -465,9 +512,9 @@ fn sync(
             accepted.path.clone_from(&previous.path);
             accepted.parents.clone_from(&previous.parents);
             accepted.updated = None;
-            edit = Edit::new(accepted.rev, saved, None);
+            edit = Edit::new(accepted.rev, saved, None)?;
             db.execute(
-                "UPDATE replica SET head=?,pending=?",
+                "UPDATE replica SET head=?,pending=?,conflict=NULL",
                 params![
                     serde_json::to_string(&accepted)?,
                     serde_json::to_string(&edit)?
@@ -487,7 +534,7 @@ fn sync(
         install(root, state, old.as_ref(), local.as_deref(), &head)?;
     }
     db.execute(
-        "UPDATE replica SET head=?,pending=NULL,installing=NULL",
+        "UPDATE replica SET head=?,pending=NULL,installing=NULL,conflict=NULL",
         [value],
     )?;
     let _ = writeln!(std::io::stdout(), "{}", head.rev);
@@ -685,7 +732,9 @@ mod tests {
             let old = head("old");
             let mut new = head("remote");
             new.path = "Renamed.md".into();
-            let edit = edited.then(|| Edit::new(old.rev, &new.text, None));
+            let edit = edited
+                .then(|| Edit::new(old.rev, &new.text, None))
+                .transpose()?;
             let original = if edited { &new.text } else { &old.text };
             fs::write(state.path().join("moving-note.md"), original)?;
             let target = root.path().join(&new.path);

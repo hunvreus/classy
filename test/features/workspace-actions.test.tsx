@@ -318,7 +318,7 @@ describe("useWorkspaceActions", () => {
     expect(result.current.fileRename.session).toMatchObject({ draft: 'Second', saving: false, error: null })
   })
 
-  function actionsForNote() {
+  function actionsForNote(onCreatedNoteReady?: (id: string) => void) {
     const item = note({ id: "old" })
     const data = workspaceData({ files: [], folders: [folder({ id: "new" })], notes: [item] })
     const queryClient = createQueryClient()
@@ -329,13 +329,33 @@ describe("useWorkspaceActions", () => {
     queryClient.setQueryData(search, [item])
     const { result } = renderHook(
       () => useWorkspaceActions({
-        data, activeNoteId: null, routeNote: null, expandedFolders: {},
+        data, activeNoteId: null, routeNote: null, expandedFolders: {}, onCreatedNoteReady,
         setData: vi.fn(), setExpandedFolders: vi.fn(),
       }),
       { wrapper: queryClientWrapper(queryClient) },
     )
     return { result, queryClient, item, key, search }
   }
+
+  it.each([false, true])('respects a focus change during the create request (moved: %s)', async moved => {
+    const request = vi.fn()
+    const { result } = actionsForNote(request)
+    const trigger = document.body.appendChild(document.createElement('button'))
+    const other = document.body.appendChild(document.createElement('button'))
+    try {
+      trigger.focus()
+      apiMocks.createNote.mockImplementationOnce(async () => {
+        if (moved) other.focus()
+        return { ...note({ id: 'created' }), content: '' }
+      })
+      await act(() => result.current.addNote(null))
+      expect(apiMocks.createNote).toHaveBeenCalled()
+      expect(request).toHaveBeenCalledTimes(moved ? 0 : 1)
+    } finally {
+      trigger.remove()
+      other.remove()
+    }
+  })
 
   it("updates the correct note when a sidebar action returns old content", async () => {
     const { result, queryClient, item, key, search } = actionsForNote()

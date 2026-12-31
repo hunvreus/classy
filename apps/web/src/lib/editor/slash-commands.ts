@@ -1,13 +1,14 @@
-import { canEdit } from './helpers'
 import { suggestionMenu } from './suggestion-menu'
 import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { openFootnote, footnotes } from "./footnotes"
-import { Info, Pi, Sigma, Superscript, Code2, FileEmpty, FileImage, Heading1, Heading2, Heading3, Link, List, ListOrdered, ListTodo, Minus, Quote, Table, type IconComponent } from '@/components/icons'
+import { Info, MathBlock, Superscript, Code2, FileEmpty, FileImage, Heading1, Heading2, Heading3, Link, List, ListOrdered, ListTodo, Minus, Quote, Table, type IconComponent } from '@/components/icons'
 
-import { emptyTable, tablePosition } from './tables'
+import { emptyTable } from './tables'
+import { tablePosition } from './table-selection'
 import { filePicker, openFileSelect, type FileSelectMode } from './inline-actions'
-import { isBlockedContext, modulo } from '@/lib/editor/helpers'
+import { canEdit, isBlockedContext, modulo, visualMode } from '@/lib/editor/helpers'
+import { insertMathBlock } from './math'
 
 type Command = {
   label: string
@@ -35,8 +36,7 @@ const commands: Command[] = [
   { label: 'Task List', match: ['task', 'todo', 'checkbox'], icon: ListTodo, apply: (_, from, to) => ({ from, to, insert: '- [ ] ' }) },
   { label: 'Quote', match: ['quote', 'blockquote'], icon: Quote, apply: (_, from, to) => ({ from, to, insert: '> ' }) },
   { label: 'Callout', match: ['alert', 'note', 'tip', 'warning'], icon: Info, apply: (_, from, to) => ({ from, to, insert: '> [!NOTE]\n> ' }) },
-  { label: 'Math', match: ['equation', 'latex'], icon: Sigma, apply: (_, from, to) => ({ from, to, insert: '$$\n\n$$', cursorOffset: 3 }) },
-  { label: 'Inline math', match: ['inlinemath', 'inline-math'], icon: Pi, apply: (_, from, to) => ({ from, to, insert: '$$', cursorOffset: 1 }) },
+  { label: 'Math block', match: ['equation', 'latex'], icon: MathBlock, apply: (_, from, to) => ({ from, to, insert: '$$\n\n$$', cursorOffset: 3 }) },
   { label: 'Footnote', match: ['footnote'], icon: Superscript, apply: (_, from, to) => ({ from, to, insert: '', footnote: true }) },
   { label: 'Code Block', match: ['code', 'snippet', 'fence'], icon: Code2, apply: (_, from, to) => ({ from, to, insert: '```\n\n```', cursorOffset: 4 }) },
   { label: 'Table', match: ['table', 'grid'], icon: Table, apply: (_, from, to) => ({ from, to, insert: emptyTable }) },
@@ -157,10 +157,20 @@ function applyCommand(view: EditorView, index: number) {
 
   const to = view.state.selection.main.from
   const result = command.apply(view.state.doc.sliceString(menu.from, to), menu.from, to)
-  if (command.label === 'Math' || command.label === 'Callout') {
+  const math = command.label === 'Math block'
+  if (math && view.state.facet(visualMode)) {
+    view.dispatch({
+      changes: { from: result.from, to },
+      selection: { anchor: result.from },
+      effects: [closeMenu.of(null), insertMathBlock(result.from)],
+      userEvent: 'input.complete',
+    })
+    return true
+  }
+  if (math || command.label === 'Callout') {
     const line = view.state.doc.lineAt(result.from)
     const before = result.from > line.from ? '\n\n' : ''
-    const after = line.to > to && command.label === 'Math' ? '\n\n' : ''
+    const after = line.to > to && math ? '\n\n' : ''
     result.cursorOffset = before.length + (result.cursorOffset ?? result.insert.length)
     result.insert = before + result.insert + after
   }

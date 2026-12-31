@@ -6,11 +6,17 @@ export function stripFrontmatter(content: string) {
   return content.replace(/^\uFEFF?---[ \t]*\r?\n(?:[^\n]*\n)*?---[ \t]*(?:\r?\n|$)/, '')
 }
 
-export function splitBlocks(content: string) {
-  return content
-    .split(/\n\s*\n/)
-    .map((block) => block.trim())
-    .filter(Boolean)
+// Title discovery normally stops at the first block. Avoid allocating
+// and trimming every paragraph in the rest of the note on each keystroke.
+export function* splitBlocks(content: string) {
+  let from = 0
+  for (const match of content.matchAll(/\n\s*\n/g)) {
+    const block = content.slice(from, match.index).trim()
+    if (block) yield block
+    from = match.index + match[0].length
+  }
+  const last = content.slice(from).trim()
+  if (last) yield last
 }
 
 export function stripMarkdown(content: string) {

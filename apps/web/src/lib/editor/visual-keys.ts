@@ -1,11 +1,16 @@
+import { lineEnd } from './line-endings'
 import { splitWikilink } from '@classy/contracts/link-target'
 import { syntaxTree } from '@codemirror/language'
-import { Prec, type EditorState } from '@codemirror/state'
-import { keymap, type EditorView } from '@codemirror/view'
-import { canEdit, isBlockedContext } from './helpers'
-import { inlineMark } from './inline-format'
+import { EditorSelection, Prec, type EditorState } from '@codemirror/state'
+import { Direction, keymap, type EditorView } from '@codemirror/view'
+import { adjacentLine, blockRange, canEdit, isBlockedContext } from './helpers'
+import { inlineMark, type InlineSpan } from './inline-format'
+import { deleteInline } from './inline-delete'
+import { moveAcrossImage, selectedImage } from './file-embed'
+import { tableKey } from './table-keys'
 import { referenceHref } from './references'
-import { tablePosition } from './tables'
+import { firstTableCell } from './tables'
+import { tablePosition } from './table-selection'
 
 function linkAt(state: EditorState, pos: number) {
   const line = state.doc.lineAt(pos)
@@ -27,8 +32,10 @@ function linkAt(state: EditorState, pos: number) {
   const label = node.getChild('LinkLabel')
   const direct = node.getChild('URL')
   if (!direct && !referenceHref(state, node)) return
-  const close = direct || (label && label.to > label.from + 2)
-    ? state.sliceDoc(mark.end, node.to) : '][' + state.sliceDoc(mark.start, mark.end) + ']'
+  const close =
+    direct || (label && label.to > label.from + 2)
+      ? state.sliceDoc(mark.end, node.to)
+      : '][' + state.sliceDoc(mark.start, mark.end) + ']'
   return { from: node.from, to: node.to, start: mark.start, end: mark.end, open: '[', close, alias: false }
 }
 
@@ -40,6 +47,12 @@ function breakLink(view: EditorView) {
   if (!link) return false
   const { from, to, start, end, open, close } = link
   const pos = main.head
+  if (pos >= end) {
+    // Let the normal Enter bindings continue lists, tasks and blockquotes
+    // from past the hidden destination, just as for plain text.
+    view.dispatch({ selection: { anchor: to }, userEvent: 'select' })
+    return false
+  }
   let closing = ''
   let opening = ''
   let node = syntaxTree(state).resolveInner(pos, -1)
@@ -51,59 +64,173 @@ function breakLink(view: EditorView) {
     }
     node = node.parent
   }
-  const edge = pos <= start || pos >= end
-  const at = pos <= start ? from : pos >= end ? to : pos
+  const edge = pos <= start
+  const at = edge ? from : pos
   const insert = edge ? '\n' : closing + close + '\n' + open + opening
   const prefix = !edge && link.alias ? open.slice(2) : ''
+  const changes = [
+    { from: start, to: start, insert: prefix },
+    { from: at, to: at, insert },
+  ]
+  // Both halves need the original label for shortcut and collapsed references.
+  if (!edge && state.sliceDoc(end, to) !== close) changes.push({ from: end, to, insert: close })
   view.dispatch({
-    changes: [{ from: start, insert: prefix }, { from: at, insert }],
+    changes,
     selection: { anchor: at + insert.length + prefix.length },
-    scrollIntoView: true, userEvent: 'input.type',
+    scrollIntoView: true,
+    userEvent: 'input.type',
   })
   return true
 }
 
-function dividerKey(view: EditorView, key: string) {
+function blockKey(view: EditorView, key: string) {
   const { state } = view
   const { main, ranges } = state.selection
   if (ranges.length !== 1) return false
   const { doc } = state
-  const line = doc.lineAt(main.from)
+  const first = doc.lineAt(main.from)
   const forward = ['ArrowDown', 'ArrowRight', 'Delete'].includes(key)
   const remove = key === 'Backspace' || key === 'Delete'
-  const end = line.to - Number(line.text.endsWith('\r'))
   if (remove && !canEdit(state)) return false
   if (main.empty) {
     if (key === 'Enter') return false
-    if (!['ArrowDown', 'ArrowUp'].includes(key) && main.head !== (forward ? end : line.from)) return false
-    const index = line.number + (forward ? 1 : -1)
-    if (index < 1 || index > doc.lines) return false
-    const target = doc.line(index)
-    const node = syntaxTree(state).resolve(target.from, 1)
-    if (node.name !== 'HorizontalRule') return false
-    view.dispatch({ selection: { anchor: node.from, head: node.to - Number(state.sliceDoc(node.to - 1, node.to) === '\r') }, userEvent: 'select.divider', scrollIntoView: true })
+    // At either end of a note the outside caret shares a position with
+    // the widget. Backspace/Delete must still select before removing it.
+    if (main.head === (forward ? first.from : lineEnd(first))) {
+      const current = blockRange(state, first)
+      if (current && (forward ? main.head <= current.anchor : main.head >= current.head)) {
+        view.dispatch({ selection: current, userEvent: 'select.block', scrollIntoView: true })
+        return true
+      }
+    }
+    const vertical = key === 'ArrowDown' || key === 'ArrowUp'
+    if (!vertical && main.head !== (forward ? lineEnd(first) : first.from)) return false
+    // Arrows cross hidden code fences. Deletion only touches adjacent Markdown.
+    const line = adjacentLine(state, first, forward, !remove)
+    const selection = line && blockRange(state, line)
+    if (!selection) return false
+    if (vertical && doc.lineAt(view.moveVertically(main, forward).head).number === first.number) return false
+    view.dispatch({ selection, userEvent: 'select.block', scrollIntoView: true })
     return true
   }
-  const node = syntaxTree(state).resolve(main.from, 1)
-  if (node.name !== 'HorizontalRule' || main.from !== node.from || main.to !== end) return false
+  const block = blockRange(state, first)
+  if (!block || main.from !== block.anchor || main.to !== block.head) return false
+  const last = doc.lineAt(main.to)
   if (remove) {
-    const to = Math.min(doc.length, line.to + 1)
-    view.dispatch({ changes: { from: line.from, to }, selection: { anchor: line.from }, userEvent: 'delete' })
+    const to = Math.min(doc.length, last.to + 1)
+    view.dispatch({ changes: { from: first.from, to }, selection: { anchor: first.from }, userEvent: 'delete' })
   } else if (key === 'Enter') {
     if (!canEdit(state)) return false
-    view.dispatch({ changes: { from: end, insert: '\n' }, selection: { anchor: end + 1 }, userEvent: 'input.type' })
+    const end = lineEnd(last)
+    view.dispatch({
+      changes: { from: end, insert: '\n' },
+      selection: { anchor: end + 1 },
+      userEvent: 'input.type',
+    })
   } else {
-    const previous = line.number > 1 ? doc.line(line.number - 1) : undefined
-    const anchor = forward ? Math.min(doc.length, line.to + 1)
-      : previous ? previous.to - Number(previous.text.endsWith('\r')) : 0
-    view.dispatch({ selection: { anchor }, scrollIntoView: true })
+    const line = adjacentLine(state, forward ? last : first, forward)
+    if (!line) {
+      view.dispatch({ selection: { anchor: forward ? doc.length : 0 }, userEvent: 'select' })
+      return true
+    }
+    const next = blockRange(state, line)
+    const selection = next ?? { anchor: forward ? firstTableCell(state, line) ?? line.from : lineEnd(line) }
+    view.dispatch({ selection, scrollIntoView: true, userEvent: next ? 'select.block' : 'select' })
   }
   return true
 }
 
-export const visualKeys = Prec.highest(keymap.of([
-  { key: 'Enter', run: breakLink },
-  ...['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Enter', 'Delete', 'Backspace'].map(key => ({
-    key, run: (view: EditorView) => dividerKey(view, key),
-  })),
-]))
+export const visualKeys = Prec.highest(
+  keymap.of([
+    { key: 'Enter', run: breakLink },
+    ...['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Enter', 'Delete', 'Backspace'].map((key) => ({
+      key,
+      run: (view: EditorView) => blockKey(view, key),
+    })),
+  ]),
+)
+
+// Atomic ranges skip the contents of a marker but still stop on both edges.
+// Step over adjacent hidden delimiters before moving one visible grapheme.
+function moveInline(view: EditorView, spans: InlineSpan[], right: boolean, extend: boolean) {
+  const { main, ranges } = view.state.selection
+  if (ranges.length !== 1) return false
+  const forward = right === (view.textDirectionAt(main.head) === Direction.LTR)
+  if (!extend && moveAcrossImage(view, forward, 'horizontal')) return true
+  if (!spans.length) return false
+  function skip(pos: number, exitingOnly: boolean) {
+    for (;;) {
+      const span = spans.find((s) =>
+        forward
+          ? s.end === pos || (!exitingOnly && s.from === pos)
+          : s.start === pos || (!exitingOnly && s.to === pos),
+      )
+      if (!span) return pos
+      const next = forward ? (pos === span.end ? span.to : span.start) : pos === span.start ? span.from : span.end
+      if (next === pos) return pos
+      pos = next
+    }
+  }
+  if (!main.empty && !extend) {
+    const edge = forward ? main.to : main.from
+    const head = skip(edge, true)
+    if (head === edge) return false
+    view.dispatch({ selection: EditorSelection.cursor(head), scrollIntoView: true, userEvent: 'select' })
+    return true
+  }
+  const start = skip(main.head, false)
+  const cursor = start === main.head ? main : EditorSelection.cursor(start)
+  // Skipping closing markup can itself bring the caret to a cell boundary.
+  if (start !== main.head) {
+    const key = forward ? 'ArrowRight' : 'ArrowLeft'
+    const step = extend
+      ? tableKey(view.state, 'Shift-' + key, EditorSelection.range(main.anchor, start))
+      : tableKey(view.state, key, cursor)
+    if (step) {
+      view.dispatch(step)
+      return true
+    }
+  }
+  const moved = view.moveByChar(cursor, forward)
+  const head = extend ? moved.head : skip(moved.head, true)
+  if (start === main.head && head === moved.head) return false
+  const anchor = main.empty ? start : main.anchor
+  view.dispatch({
+    selection: extend ? EditorSelection.range(anchor, head) : EditorSelection.cursor(head),
+    scrollIntoView: true,
+    userEvent: 'select',
+  })
+  return true
+}
+
+export const imageKeys = Prec.highest(
+  keymap.of([
+    { key: 'ArrowDown', run: (view) => moveAcrossImage(view, true, 'vertical') },
+    { key: 'ArrowUp', run: (view) => moveAcrossImage(view, false, 'vertical') },
+  ]),
+)
+
+// The renderer supplies the spans currently visible in this view. Block
+// commands handle their markers before we attempt inline edits.
+export function inlineKeys(spans: (view: EditorView) => InlineSpan[]) {
+  return Prec.highest(
+    keymap.of([
+      ...['ArrowLeft', 'ArrowRight'].map((key) => ({
+        key,
+        run: (view: EditorView) => moveInline(view, spans(view), key === 'ArrowRight', false),
+        shift: (view: EditorView) => moveInline(view, spans(view), key === 'ArrowRight', true),
+      })),
+      ...['Backspace', 'Delete'].map((key) => ({
+        key,
+        run(view: EditorView) {
+          if (view.state.selection.ranges.length === 1 && canEdit(view.state) && selectedImage(view)) {
+            const { from, to } = view.state.selection.main
+            view.dispatch({ changes: { from, to }, selection: { anchor: from }, userEvent: 'delete' })
+            return true
+          }
+          return deleteInline(view, spans(view), key === 'Delete')
+        },
+      })),
+    ]),
+  )
+}

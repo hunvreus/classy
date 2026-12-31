@@ -1,4 +1,5 @@
 import { splitWikilink } from "@classy/contracts/link-target";
+import type { Tree } from "@lezer/common";
 import { parser } from "@lezer/markdown";
 
 export type MarkdownBlockFormat =
@@ -170,13 +171,14 @@ export function indentListItems(
   from: number,
   to: number,
   direction: "in" | "out",
+  tree?: Tree,
 ): MarkdownEdit | null {
   const selected = selectedLines(doc, from, to);
   const contentLines = selected.filter((line) => line.text.trim());
 
   if (
     !contentLines.length ||
-    contentLines.some((line) => !isListLine(line.text) || fenceAt(doc, line.from))
+    contentLines.some((line) => !isListLine(line.text) || fenceAt(doc, line.from, tree))
   ) {
     return null;
   }
@@ -191,7 +193,7 @@ export function indentListItems(
       ? contentLines.map((line) => ({ from: line.from, to: line.from, insert: "  " }))
       : contentLines
           .map((line) => {
-            const count = line.text.startsWith("  ") ? 2 : line.text.startsWith(" ") ? 1 : 0;
+            const count = line.text.startsWith("  ") ? 2 : /^[ \t]/.test(line.text) ? 1 : 0;
             return count > 0 ? { from: line.from, to: line.from + count, insert: "" } : null;
           })
           .filter((change): change is MarkdownChange => Boolean(change));
@@ -311,7 +313,7 @@ function selectedLineRange(doc: string, from: number, to: number) {
 
 function selectedLines(doc: string, from: number, to: number) {
   const range = selectedLineRange(doc, from, to);
-  return lines(doc).filter((line) => rangesOverlap(range, line));
+  return lines(doc, range.from, range.to);
 }
 
 function selectedBlockRange(doc: string, from: number, to: number): { from: number; to: number; code?: boolean } {
@@ -327,15 +329,9 @@ function selectedBlockRange(doc: string, from: number, to: number): { from: numb
   return range;
 }
 
-function rangesOverlap(first: { from: number; to: number }, second: { from: number; to: number }) {
-  return first.from <= second.to && second.from <= first.to;
-}
-
-function lines(doc: string) {
+function lines(doc: string, from = 0, end = doc.length) {
   const result: Array<{ from: number; text: string; to: number }> = [];
-  let from = 0;
-
-  while (from <= doc.length) {
+  while (from <= end) {
     const newline = doc.indexOf("\n", from);
     const to = newline === -1 ? doc.length : newline;
     result.push({ from, text: doc.slice(from, to), to });
@@ -435,13 +431,13 @@ export function enclosingMarkdownLink(doc: string, from: number, to: number) {
   return null;
 }
 
-let fences: { doc: string; tree: ReturnType<typeof parser.parse> } | undefined;
-
-function fenceAt(doc: string, position: number) {
-  if (!doc.includes("```") && !doc.includes("~~~")) return null;
+function fenceAt(doc: string, position: number, tree?: Tree) {
+  if (!tree) {
+    if (!doc.includes("```") && !doc.includes("~~~")) return null;
+    tree = parser.parse(doc);
+  }
   const side = position === doc.length || doc[position] === "\n" ? -1 : 1;
-  if (fences?.doc !== doc) fences = { doc, tree: parser.parse(doc) };
-  let node = fences.tree.resolveInner(position, side);
+  let node = tree.resolve(position, side);
   while (node.parent && node.name !== "FencedCode") node = node.parent;
   return node.name === "FencedCode" ? node : null;
 }

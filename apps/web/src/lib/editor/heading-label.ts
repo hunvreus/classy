@@ -1,10 +1,13 @@
 import { wikilinkSeparator } from '@classy/contracts/link-target'
+import type { SyntaxNode } from '@lezer/common'
 import { markdownParser } from './markdown'
 
 export function headingLabel(line: string, separator = wikilinkSeparator) {
   const heading = markdownParser.parse(line).topNode.firstChild
-  if (!heading?.name.startsWith('ATXHeading')) return ''
+  return heading?.name.startsWith('ATXHeading') ? parsedHeadingLabel(line, heading, separator) : ''
+}
 
+export function parsedHeadingLabel(line: string, heading: SyntaxNode, separator = wikilinkSeparator) {
   let text = ''
   let cursor = 0
   let wikiEnd = -1

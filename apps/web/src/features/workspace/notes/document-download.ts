@@ -1,9 +1,12 @@
 import type { EditorView } from '@codemirror/view'
+import { splitWikilink } from '@classy/contracts/link-target'
 import DOMPurify from 'dompurify'
-import { marked, Renderer } from 'marked'
+import { Marked, Renderer } from 'marked'
 import { downloadFile } from '@/lib/files/download'
 import { desktop } from '@/lib/desktop'
 import { resolveImage } from '@/lib/editor/file-embed'
+import { frontmatter } from '@/lib/editor/frontmatter'
+import { readProperties } from '@/lib/editor/property-values'
 import { workspaceFiles } from '@/lib/editor/link-format'
 import type { EmbedTarget } from '@/lib/editor/link-format'
 import { renderExportHtmlDocument } from '@/lib/export-html-shared'
@@ -32,13 +35,49 @@ async function embed(target: EmbedTarget) {
   })
 }
 
+// Let the Markdown lexer handle escapes, inline code and fenced blocks. Wiki
+// images use the same renderer and file access checks as Markdown images.
+const markdown = new Marked({
+  extensions: [{
+    name: 'wikiImage',
+    level: 'inline',
+    start: source => source.indexOf('![['),
+    tokenizer(source) {
+      const match = /^!\[\[([^\[\]\n]+)\]\]/.exec(source)
+      if (!match) return
+      const { target, alias } = splitWikilink(match[1])
+      const href = target.split('#')[0].trim()
+      return { type: 'image', raw: match[0], href, text: alias?.trim() || href }
+    },
+  }],
+})
+
+function appendProperties(article: HTMLElement, source: string) {
+  const rows = readProperties(source)
+  if (!rows) {
+    article.appendChild(document.createElement('pre')).textContent = source
+    return
+  }
+  if (!rows.length) return
+  const table = article.appendChild(document.createElement('table'))
+  for (const property of rows) {
+    const row = table.insertRow()
+    const name = row.appendChild(document.createElement('th'))
+    name.scope = 'row'
+    name.textContent = property.name
+    const value = property.value ?? property.raw
+    row.insertCell().textContent = Array.isArray(value) ? value.join(', ') : value
+  }
+}
+
 export async function renderDocument(source: string, resolve: (href: string) => EmbedTarget | undefined) {
   const images: { href: string; text: string }[] = []
   const renderer = new Renderer()
   // Keep untrusted HTML and remote image URLs out of the browser's resource loader.
   renderer.html = () => ''
   renderer.image = token => '<img alt="' + (images.push(token) - 1) + '">'
-  const body = marked.parse(source, { async: false, renderer })
+  const header = frontmatter({ length: source.length, read: (from, to) => source.slice(from, to) })
+  const body = markdown.parse(source.slice(header?.to ?? 0), { async: false, renderer })
   const article = document.createElement('article')
   const fragment = DOMPurify.sanitize(body, {
     RETURN_DOM_FRAGMENT: true,
@@ -47,18 +86,25 @@ export async function renderDocument(source: string, resolve: (href: string) => 
     ALLOWED_ATTR: ['href','title','alt','align','type','disabled','checked','start'],
   })
   if (!fragment) throw new Error('Unable to render document')
+  if (header) appendProperties(article, header.source)
   article.append(fragment)
-  const cache = new Map<string, string | undefined>()
-  for (const image of article.querySelectorAll('img')) {
-    const { href, text } = images[Number(image.alt)]
-    const target = resolve(href)
-    if (target && !cache.has(href)) cache.set(href, await embed(target).catch(() => undefined))
-    const data = cache.get(href)
-    if (data) {
-      image.src = data
-      image.alt = text
-    } else image.replaceWith(document.createTextNode(text || '[Image]'))
+  const cache = new Map<string, Promise<string | undefined>>()
+  const pending = article.querySelectorAll('img').values()
+  async function loadImages() {
+    for (const image of pending) {
+      const { href, text } = images[Number(image.alt)]
+      const target = resolve(href)
+      const key = target?.local ? target.path : target?.url
+      if (target && key && !cache.has(key)) cache.set(key, embed(target).catch(() => undefined))
+      const data = key && await cache.get(key)
+      if (data) {
+        image.src = data
+        image.alt = text
+      } else image.replaceWith(document.createTextNode(text || '[Image]'))
+    }
   }
+  // Share in-flight reads, with a bounded number of simultaneous file loads.
+  await Promise.all(Array.from({ length: Math.min(4, images.length) }, loadImages))
   return article
 }
 

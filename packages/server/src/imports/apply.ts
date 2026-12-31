@@ -212,16 +212,17 @@ async function writeImport(
   const { pending, linksRewritten } = await prepareNotes(input, plan, allocation, committed, prior)
   if (prior && input.trigger === 'import') await input.save(allocation, warnings)
 
-  for (const batch of noteBatches(pending)) {
-    const parent = batch[0].target.parentId
-    await leasedWrite(job, async tx => {
-      await checkAllocation(tx, input, parent, batch.map(item => item.target.name))
-      for (const { target, content } of batch) {
-        await insertNewNote(tx, {
-          id: target.id, workspaceId, name: target.name, content, parentFolderId: parent,
-        }, { kind: 'user', userId }, trigger)
-      }
-    })
+  for (const [parentFolderId, siblings] of pending) {
+    for (const batch of noteBatches(siblings)) {
+      await leasedWrite(job, async tx => {
+        await checkAllocation(tx, input, parentFolderId, batch.map(item => item.target.name))
+        for (const { target, content } of batch) {
+          await insertNewNote(tx, {
+            id: target.id, workspaceId, name: target.name, content, parentFolderId,
+          }, { kind: 'user', userId }, trigger)
+        }
+      })
+    }
   }
   const counts = {
     attachments: fileIds.length,
@@ -254,12 +255,17 @@ async function prepareNotes(
     ? rewriteObsidianImportLinks({ ...plan, warnings: [] }, oldPaths)
     : undefined
 
-  const pending: PendingNote[] = []
+  // Group only the writes. Allocation, link rewriting and reports stay in
+  // archive order even when the archive alternates between folders.
+  const pending = new Map<string | null, PendingNote[]>()
   for (const [i, note] of source.notes.entries()) {
     const target = targets.get(note.normalizedPath)
     if (!target) throw new Error(`Import allocation is missing for note: ${note.path}`)
     if (!committed.has(target.id)) {
-      pending.push({ target, content: note.content })
+      const entry = { target, content: note.content }
+      const siblings = pending.get(target.parentId)
+      if (siblings) siblings.push(entry)
+      else pending.set(target.parentId, [entry])
       continue
     }
     const old = before?.notes[i].content
@@ -280,7 +286,7 @@ function* noteBatches(notes: PendingNote[]) {
   let bytes = 0
   for (const note of notes) {
     const size = Buffer.byteLength(note.content)
-    if (batch.length && (batch[0].target.parentId !== note.target.parentId || batch.length >= 16 || bytes + size > 512 * 1024)) {
+    if (batch.length && (batch.length >= 16 || bytes + size > 512 * 1024)) {
       yield batch
       batch = []
       bytes = 0

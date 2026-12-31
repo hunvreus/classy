@@ -1,3 +1,4 @@
+import { toTextReplacement } from '@classy/contracts/merge'
 import { config } from 'dotenv'
 import http from 'node:http'
 import type { Duplex } from 'node:stream'
@@ -19,7 +20,7 @@ import type { Checkpoint } from './protocol'
 import { getNoteIdFromRoom, getRoomName } from '@/server/collab/room'
 import { RoomWriter } from './writer'
 import { readRoomState } from './snapshot'
-import { prepareRewrite, toTextReplacement } from './rewrite'
+import { prepareRewrite } from './rewrite'
 import { applyStateUpdate, loadOrCreateDocState, setYjsRuntime } from '@/server/collab/state'
 import { verifyCollabToken } from '@/server/collab/token'
 import { ApiError } from '@/server/api-error'
@@ -277,6 +278,17 @@ export async function readActiveState(noteId: string, includeState = false) {
   const doc = await activeRoom(room)
   if (!doc) return { status: 'inactive' as const }
   return readRoomState(doc, includeState)
+}
+
+export async function checkpointForSync(noteId: string) {
+  const doc = await activeRoom(getRoomName(noteId))
+  if (!doc) return
+  // A newer edit can arrive during the checkpoint. Let the browser retry
+  // instead of waiting indefinitely for collaborators to stop typing.
+  const writer = writers.get(doc)
+  if (!writer || !await waitForSave(writer.flush()) || writer.hasPendingEdits) {
+    throw new ApiError(503, 'Document is still saving. Retry the change.')
+  }
 }
 
 function applyAgentPresence(payload: CollabAgentPresencePayload) {

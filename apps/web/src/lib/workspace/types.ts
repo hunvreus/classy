@@ -27,6 +27,8 @@ export type Folder = {
 }
 
 export type NoteMetadata = {
+  // Present only while the client displays an optimistic edit time.
+  serverUpdatedAt?: string
   id: string
   workspaceId: string
   name: string

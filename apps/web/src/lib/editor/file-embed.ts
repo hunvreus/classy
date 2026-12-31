@@ -1,7 +1,9 @@
+import { lineEnd } from './line-endings'
 import { syntaxTree } from '@codemirror/language'
 import { EditorSelection, Facet, StateEffect } from '@codemirror/state'
 import type { TargetRange } from './inline-actions'
-import { canEdit } from '@/lib/editor/helpers'
+import { canEdit, frontmatterNode } from '@/lib/editor/helpers'
+import { firstTableCell } from './tables'
 import { sameEmbed, type EmbedTarget } from './link-format'
 import { editorIcon } from './icon'
 import { ArrowRight, Copy, ImageOff, Trash2 } from '@/components/icons'
@@ -32,6 +34,33 @@ function beginLoad(wrapper: HTMLElement) {
 export function isImageEmbed(file: EmbedTarget | undefined) {
   // Unresolved images still own their Markdown range and all image interactions.
   return !file || file.contentType?.startsWith('image/')
+}
+
+function fileButton(file: EmbedTarget) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'cm-file-open'
+  button.setAttribute('aria-label', 'Open ' + file.label)
+  button.onclick = event => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (file.local) file.local.open()
+    else openFilePreview(file.id)
+  }
+  return button
+}
+
+export class FileLabel extends WidgetType {
+  constructor(readonly file: EmbedTarget, readonly label: string) { super() }
+  eq(other: FileLabel) {
+    return sameEmbed(this.file, other.file) && this.label === other.label && this.file.label === other.file.label
+  }
+  toDOM() {
+    const button = fileButton(this.file)
+    button.className = 'cm-preview-link cm-embed-label'
+    button.textContent = this.label || this.file.label
+    return button
+  }
 }
 
 export class FileEmbed extends WidgetType {
@@ -170,15 +199,7 @@ export class FileEmbed extends WidgetType {
       }
       tools.append(button)
     }
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.className = 'cm-file-open'
-    button.setAttribute('aria-label', 'Open ' + file.label)
-    button.onclick = (event) => {
-      event.preventDefault()
-      event.stopPropagation()
-      openFilePreview(file.id)
-    }
+    const button = fileButton(file)
     const card = () => {
       button.className = 'cm-file-open cm-file-card'
       button.textContent = file.label
@@ -271,8 +292,8 @@ export function moveAcrossImage(view: EditorView, forward: boolean, axis: 'horiz
   const { main } = selection
   if (selection.ranges.length !== 1) return false
   const current = doc.lineAt(main.head)
-  const edge = (line: typeof current) => forward ? line.from : line.to - Number(line.text.endsWith('\r'))
-  if (axis === 'horizontal' && main.empty && main.head !== (forward ? current.to : current.from)) return false
+  const edge = (line: typeof current) => forward ? firstTableCell(view.state, line) ?? line.from : lineEnd(line)
+  if (axis === 'horizontal' && main.empty && (forward ? main.head < lineEnd(current) : main.head !== current.from)) return false
   const standalone = (line: typeof current) => {
     if (!line.text.includes('![')) return null
     const from = line.from + line.text.length - line.text.trimStart().length
@@ -282,8 +303,17 @@ export function moveAcrossImage(view: EditorView, forward: boolean, axis: 'horiz
   const here = standalone(current)
   if (!main.empty && (!here || here.from !== main.from || here.to !== main.to)) return false
   const number = current.number + (forward ? 1 : -1)
-  if (number < 1 || number > doc.lines) return !!here
-  const next = doc.line(number)
+  const next = number >= 1 && number <= doc.lines ? doc.line(number) : null
+  if (!next || (!forward && next.from < (frontmatterNode(syntaxTree(view.state))?.to ?? 0))) {
+    if (!here) return false
+    // Up/Down at a document edge must disarm the object selection before
+    // typing. Navigation alone must never add a line or change the document.
+    if (axis === 'vertical' && !main.empty) {
+      const caret = forward ? EditorSelection.cursor(here.to, 1) : EditorSelection.cursor(here.from, -1)
+      view.dispatch({ selection: EditorSelection.create([caret]), scrollIntoView: true, userEvent: 'select' })
+    }
+    return true
+  }
   const image = standalone(next)
   if (!here && !image) return false
   if (!here && axis === 'vertical' && doc.lineAt(view.moveVertically(main, forward).head).number !== number) return false
@@ -292,7 +322,6 @@ export function moveAcrossImage(view: EditorView, forward: boolean, axis: 'horiz
     selectImage(view, image, forward ? image.from : image.to)
   } else {
     // Leave from the relevant edge even when the image is taller than the viewport.
-    if (!forward && next.from < (syntaxTree(view.state).topNode.getChild('Frontmatter')?.to ?? 0)) return true
     view.dispatch({
       selection: EditorSelection.cursor(edge(next)),
       scrollIntoView: true,

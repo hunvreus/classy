@@ -169,6 +169,7 @@ export function LinkInput({ inputRef, anchor, options, view, range, draft, setDr
         <SearchField className="h-7! min-w-0 flex-1 rounded-md!">
           <Primitive.Input
             ref={inputRef}
+            data-slot="input-group-control"
             className="min-w-0 flex-1 bg-transparent text-sm outline-hidden"
             aria-label="Link destination"
             placeholder={browsing ? 'Find a note' : 'Search, type # or paste a URL'}

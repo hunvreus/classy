@@ -18,8 +18,9 @@ import { slashCommandsWithTrigger } from '@/lib/editor/slash-commands'
 import * as Y from 'yjs'
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { Compartment } from '@codemirror/state'
+import { forceParsing } from '@codemirror/language'
 import { EditorView } from '@codemirror/view'
-import { markdownEditor } from '@/features/workspace/editor/setup'
+import { markdownEditor, scrollToLine } from '@/features/workspace/editor/setup'
 import { livePreview } from '@/lib/editor/live-preview'
 import { classyCollab } from '@/vendor/y-codemirror-next/classy-collab'
 import { undo } from '@/vendor/y-codemirror-next/y-undomanager'
@@ -63,6 +64,7 @@ Object.assign(window, {
     return {
       read: () => view.state.doc.toString(),
       shared: () => text.toString(),
+      cursorVisible: () => !!awareness.getLocalState()?.cursor,
       head: () => view.state.selection.main.head,
       switchAndUndo() {
         const from = view.state.doc.toString().indexOf('Project')
@@ -84,10 +86,20 @@ Object.assign(window, {
 })
 
 Object.assign(window, {
-  documentFixture(source: string, tools?: 'comment' | 'bubble' | 'wiki' | 'files' | 'links' | 'headings') {
+  documentFixture(source: string, tools?: 'comment' | 'no-files' | 'no-button' | 'bubble' | 'wiki' | 'files' | 'links' | 'drop' | 'headings') {
     const replica = new Y.Doc()
     const text = replica.getText('content')
     text.insert(0, source)
+    function peerChange(from: number, to: number, value: string) {
+      const peer = new Y.Doc()
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(replica))
+      const content = peer.getText('content')
+      content.delete(from, to - from)
+      content.insert(from, value)
+      const update = Y.encodeStateAsUpdate(peer, Y.encodeStateVector(replica))
+      peer.destroy()
+      return () => Y.applyUpdate(replica, update)
+    }
     const mode = new Compartment()
     const anchor = (at: number) => encodeYjsRelativePosition(Y.createRelativePositionFromTypeIndex(text, at))
     const container = document.createElement('div')
@@ -129,7 +141,8 @@ Object.assign(window, {
       extensions: [
         markdownEditor, slashCommandsWithTrigger,
         tools ? editorTooltips() : [],
-        tools === 'bubble' || tools === 'headings' ? editorBubbleMenuExtension({ formattingEnabled: true, commentEnabled: true,
+        tools === 'bubble' || tools === 'headings' || tools === 'no-button' ? editorBubbleMenuExtension({
+          formattingEnabled: true, commentEnabled: tools !== 'no-button',
           links: tools === 'headings' ? { targets: () => targets, format, headings } : undefined,
           onComment(view) {
             const { from, to } = view.state.selection.main
@@ -137,7 +150,7 @@ Object.assign(window, {
             return true
           },
         }) : [],
-        tools === 'links' ? editorExtensions({
+        tools === 'links' || tools === 'drop' ? editorExtensions({
           workspaceId: 'a', noteId: 'source', canEdit: true,
           linkFormat: { currentFolderPath: 'docs', path: 'relative', syntax: 'markdown' },
           previews: { files: true, notes: true, links: true, markdown: true },
@@ -145,22 +158,25 @@ Object.assign(window, {
             { id: 'b', kind: 'file', label: 'A (1).pdf', description: 'docs', path: 'docs/A (1).pdf', contentType: 'application/pdf', url: '/api/workspaces/a/files/b/content' },
             { id: 'c', kind: 'note', label: 'Summary', description: '', path: '', url: '/space/notes/c' },
           ],
-        }).previews! : [],
+        })[tools === 'drop' ? 'suggestions' : 'previews']! : [],
         tools === 'wiki' ? wikilinkExtension(() => [
           { id: 'page', kind: 'note', label: 'Page', path: '', url: '/page', description: 'Page' },
         ]) : [],
         tools === 'headings' ? wikilinkExtension(() => targets, {
           linkFormat: format, headings, previews: { notes: false, files: false },
         }) : [],
-        mode.of(livePreview(() => tools === 'files' ? [{
+        mode.of(livePreview(() => tools === 'files' || tools === 'no-files' ? [{
           id: 'b', kind: 'file', label: 'Logo.png', path: 'assets/Logo.png', contentType: 'image/png', url: '/api/workspaces/a/files/b/content',
-        }] : [])), markdownShortcuts, classyCollab(text, null),
+        }] : [], '', tools === 'no-files' ? { previews: { files: false, links: true } } : {})), markdownShortcuts, classyCollab(text, null),
         commentSlot.of(comments),
         EditorView.theme({ '&': { height: '320px' }, '.cm-scroller': { overflow: 'auto' } }),
       ],
     })
     editor.current = view
     return {
+      view,
+      parse() { return forceParsing(view, view.state.doc.length, 3000) },
+      jumpToLine: (number: number) => scrollToLine(view, number),
       read: () => [view.state.doc.toString(), text.toString()],
       releaseHeadings() {
         if (!release) return false
@@ -185,8 +201,8 @@ Object.assign(window, {
         return pos - line.from <= line.text.indexOf('|', 1) ? 0 : 1
       },
       line: () => view.state.doc.lineAt(view.state.selection.main.head).number,
-      focus() {
-        view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true })
+      focus(anchor = view.state.doc.length) {
+        view.dispatch({ selection: { anchor }, scrollIntoView: true })
         view.focus()
       },
       sourceMode() { view.dispatch({ effects: mode.reconfigure([]) }) },
@@ -195,14 +211,9 @@ Object.assign(window, {
         view.dispatch({ effects: commentSlot.reconfigure(comments) })
       },
       deleteAnchor() { text.delete(text.toString().indexOf('text'), 4) },
+      peerChange,
       replaceFromPeer(from: number, to: number, value: string) {
-        const peer = new Y.Doc()
-        Y.applyUpdate(peer, Y.encodeStateAsUpdate(replica))
-        const content = peer.getText('content')
-        content.delete(from, to - from)
-        content.insert(from, value)
-        Y.applyUpdate(replica, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(replica)))
-        peer.destroy()
+        peerChange(from, to, value)()
       },
       remote() { text.insert(text.toString().indexOf('Body'), 'Remote\r\n') },
       undo() { undo(view) },

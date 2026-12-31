@@ -110,3 +110,17 @@ it('applies a body checkpoint locally without refetching the tree or replacing l
   for (const key of fresh) expect(client.getQueryState(key)?.isInvalidated).toBe(false)
   for (const key of stale) expect(client.getQueryState(key)?.isInvalidated).toBe(true)
 })
+
+it('replaces client display time with the first newer server checkpoint', () => {
+  const client = new QueryClient()
+  const entries = queryKeys.workspaceEntries('w')
+  const note = { id: 'one', updatedAt: '2099-01-01', serverUpdatedAt: '2026-01-01' }
+  client.setQueryData(entries, { notes: [note] })
+  const checkpoint = (updatedAt: string) => applyWorkspaceEvent(client, 'w', JSON.stringify({
+    type: 'entry.content', workspaceId: 'w', noteId: note.id, updatedAt,
+  }), note.id)
+  checkpoint('2025-01-01')
+  expect(client.getQueryData(entries)).toEqual({ notes: [note] })
+  checkpoint('2026-01-02')
+  expect(client.getQueryData(entries)).toEqual({ notes: [{ id: note.id, updatedAt: '2026-01-02' }] })
+})

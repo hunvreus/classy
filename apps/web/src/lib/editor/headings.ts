@@ -1,5 +1,5 @@
 import { decodeLinkPath } from '@classy/contracts/link-target'
-import { headingLabel } from './heading-label'
+import { headingLabel, parsedHeadingLabel } from './heading-label'
 import { markdownParser, stripFrontmatter } from './markdown'
 
 export type Heading = { level: number; line: number; text: string; slug: string }
@@ -26,7 +26,9 @@ export function documentHeadings(content: string, label: (line: string) => strin
     const match = /^(ATX|Setext)Heading([1-6])$/.exec(node.name)
     if (!match) continue
     const source = body.slice(node.from, node.to)
-    const text = label(match[1] === 'ATX' ? source : '# ' + source.slice(0, source.lastIndexOf('\n')).replace(/\s+/g, ' '))
+    const text = match[1] === 'Setext'
+      ? label('# ' + source.slice(0, source.lastIndexOf('\n')).replace(/\s+/g, ' '))
+      : label === headingLabel ? parsedHeadingLabel(source, node) : label(source)
     if (!text) continue
     const start = content.length - body.length + node.from
     for (; offset < start; offset++) if (content[offset] === '\n') line++

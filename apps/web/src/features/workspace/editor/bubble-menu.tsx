@@ -66,7 +66,7 @@ const bubbleField = StateField.define<BubbleState | null>({
       return value?.hovering ? value : null
     }
 
-    if (transaction.isUserEvent('select.divider')) return null
+    if (transaction.isUserEvent('select.block') || transaction.isUserEvent('select.table')) return null
     // A peer typing above the selection moves its coordinates, not its identity.
     const mapped = value && !transaction.selection && transaction.docChanged &&
       !transaction.changes.touchesRange(value.from, value.to)
@@ -266,7 +266,8 @@ class BubbleTooltip implements TooltipView {
 
 function runCommentAction(view: EditorView) {
   const options = view.state.facet(bubbleOptionsFacet)
-  if (!options.commentEnabled || !options.onComment) {
+  // The preference controls the button. Permission controls the shortcut.
+  if (!options.onComment || view.state.selection.ranges.length !== 1 || view.state.selection.main.empty) {
     return false
   }
 

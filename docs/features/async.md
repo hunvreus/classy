@@ -23,7 +23,7 @@ Workers claim queued or expired jobs with a conditional SQLite update. Each side
 
 Node runs the job queue in the app process. Cloudflare runs jobs on a schedule. If you set `WORKER_QUEUES` explicitly, include `refs` for link recovery.
 
-A note has at most one pending link repair. A title change queues `refs.rename` and a move queues `refs.move`, which also repairs outbound paths. The change and job commit together. A crash or an unavailable source leaves work for the runner. Jobs retry up to ten attempts. Successful repairs remove the job. Inspect `lastError` on failed rows before retrying. A locked source or lost edit access produces a `ref.rewrite_conflict` event and leaves its text untouched. The index reflects the unchanged text.
+Each entry has at most one pending link repair. Note titles use `refs.rename` and note moves use `refs.move`. File and folder path changes use `refs.file` and `refs.folder`. Moving a note or folder also repairs outgoing relative links. The change and job commit together. A crash or an unavailable source leaves work for the runner. Jobs retry up to ten attempts. Successful repairs remove the job. Inspect `lastError` on failed rows before retrying. A locked source or lost edit access produces a `ref.rewrite_conflict` event and leaves its text untouched. The index reflects the unchanged text.
 
 ## Exports
 
@@ -106,7 +106,7 @@ Import rules:
 - `.obsidian`, `.trash`, `.git`, and `__MACOSX` paths are ignored.
 - Wikilinks, Markdown links, and embeds are rewritten when the target can be resolved unambiguously.
 - Archive jobs persist destination IDs and names before writing. Retries reuse committed IDs and respect later renames. Each batch checks current destination access and validates its names against both notes and folders. Conflicts use the normal numeric suffix rule.
-- Notes in one folder can share a batch of up to 16 notes and 512 KiB of Markdown. A larger note is written individually.
+- The importer groups pending writes by folder while keeping allocation and report order. Each batch holds up to 16 notes and 512 KiB of Markdown. A larger note is written individually.
 - If a later batch loses a name, the importer repairs links in earlier, untouched notes. It preserves edits and active collaboration state and reports links that need review.
 - Normalized-equivalent source paths inside one archive are ambiguous; the first entry is kept and later entries are skipped with a warning.
 - Unsupported, disabled, ambiguous, or unresolved entries are recorded as import warnings instead of failing the whole import.

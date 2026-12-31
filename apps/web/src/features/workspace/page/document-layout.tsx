@@ -1,4 +1,4 @@
-import { Suspense, useContext, useEffect, useLayoutEffect, useState, type KeyboardEventHandler, type ReactNode } from 'react'
+import { Suspense, useCallback, useContext, useEffect, useLayoutEffect, useState, type KeyboardEventHandler, type ReactNode } from 'react'
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { loadStoredBool, saveStoredBool } from '@/lib/browser-storage'
@@ -21,11 +21,12 @@ export function useDetailsPanel(storageKey: string, markdown: boolean) {
   useClientLayoutEffect(() => {
     setDesktopOpen(loadStoredBool(storageKey, RIGHT_SIDEBAR_DEFAULT_OPEN))
   }, [storageKey])
-  function onOpenChange(open: boolean) {
-    if (open) focus?.setActive(false)
+  const setFocus = focus?.setActive
+  const onOpenChange = useCallback((open: boolean) => {
+    if (open) setFocus?.(false)
     setDesktopOpen(open)
     saveStoredBool(storageKey, open)
-  }
+  }, [setFocus, storageKey])
   const open = mobile ? openMobile : !focus?.active && desktopOpen
   const setOpen = mobile ? onOpenMobileChange : onOpenChange
   const select = markdown ? setNoteTab : setFileTab

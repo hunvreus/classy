@@ -163,6 +163,7 @@ export class YRemoteSelectionsPluginValue {
         }
       }
       for (const clientid of removed) {
+        this._lastCursorActivity.delete(clientid)
         this._deactivateClient(clientid)
       }
       if (remoteClients.length > 0) {
@@ -222,27 +223,20 @@ export class YRemoteSelectionsPluginValue {
     const decorations = []
     const localAwarenessState = this.conf.awareness.getLocalState()
 
-    // set local awareness state (update cursors)
+    // Keep presence when focus moves to a control, but hide the stale caret.
     if (localAwarenessState != null) {
-      const hasFocus = update.view.hasFocus && update.view.dom.ownerDocument.hasFocus()
-      const sel = hasFocus ? update.state.selection.main : null
-      const currentAnchor = localAwarenessState.cursor == null ? null : Y.createRelativePositionFromJSON(localAwarenessState.cursor.anchor)
-      const currentHead = localAwarenessState.cursor == null ? null : Y.createRelativePositionFromJSON(localAwarenessState.cursor.head)
-
-      if (sel != null) {
+      const cursor = localAwarenessState.cursor
+      if (!update.view.hasFocus || !update.view.dom.ownerDocument.hasFocus()) {
+        if (cursor != null) awareness.setLocalStateField('cursor', null)
+      } else if (!cursor || update.docChanged || update.selectionSet || update.focusChanged) {
+        const sel = update.state.selection.main
         const anchor = Y.createRelativePositionFromTypeIndex(ytext, sel.anchor)
-        const head = Y.createRelativePositionFromTypeIndex(ytext, sel.head)
-        const cursorChanged = localAwarenessState.cursor == null || !Y.compareRelativePositions(currentAnchor, anchor) || !Y.compareRelativePositions(currentHead, head)
-        const cursorActivity = update.docChanged || cursorChanged
-        if (cursorChanged || cursorActivity) {
-          awareness.setLocalStateField('cursor', {
-            anchor,
-            head,
-            activity: cursorActivity ? ++this._localCursorActivityClock : localAwarenessState.cursor?.activity
-          })
+        const head = sel.empty ? anchor : Y.createRelativePositionFromTypeIndex(ytext, sel.head)
+        if (update.docChanged || !cursor ||
+            !Y.compareRelativePositions(Y.createRelativePositionFromJSON(cursor.anchor), anchor) ||
+            !Y.compareRelativePositions(Y.createRelativePositionFromJSON(cursor.head), head)) {
+          awareness.setLocalStateField('cursor', { anchor, head, activity: ++this._localCursorActivityClock })
         }
-      } else if (localAwarenessState.cursor != null && hasFocus) {
-        awareness.setLocalStateField('cursor', null)
       }
     }
 

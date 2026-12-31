@@ -38,6 +38,7 @@ export function useEntryCreation({
   const createNoteMutation = useMutation({
     mutationKey: queryKeys.workspaceEntries(data?.workspace.id ?? ''),
     onMutate: async ({ parentFolderId, workspaceId }) => {
+      const trigger = document.activeElement
       const queryKey = queryKeys.workspaceEntries(workspaceId)
       const interrupted = queryClient.isFetching({ queryKey }) > 0
       await queryClient.cancelQueries({ queryKey })
@@ -59,6 +60,8 @@ export function useEntryCreation({
         optimisticNoteId: optimisticNote.id,
         previousActiveNoteId: activeNoteId,
         workspaceId,
+        // Some browsers keep the New note button focused until the editor opens.
+        canFocus: () => document.activeElement === trigger || document.activeElement === document.body,
         finish(note?: Note) {
           queryClient.removeQueries({ exact: true, queryKey: queryKeys.note(workspaceId, optimisticNote.id) })
           setData(current => {
@@ -100,7 +103,7 @@ export function useEntryCreation({
       void queryClient.invalidateQueries({ queryKey: queryKeys.searches(note.workspaceId) })
       if (context && ownsCreation(context)) {
         onSelectNotePath?.(note.id, { replace: true })
-        onCreatedNoteReady?.(note.id)
+        if (context.canFocus()) onCreatedNoteReady?.(note.id)
         expandParent(parentFolderId)
       } else {
         queryClient.removeQueries({ exact: true, queryKey: queryKeys.collabSession(note.id) })

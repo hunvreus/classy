@@ -1,7 +1,8 @@
 import { hasVisualEmphasis, togglePending } from './visual-emphasis'
 import { editInline, inlineSelection, type MarkdownInlineFormat } from './inline-format'
 import { canEdit } from './helpers'
-import { EditorSelection } from '@codemirror/state'
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
+import { EditorSelection, type EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 
 import {
@@ -99,8 +100,10 @@ export function toggleMarkdownInline(view: EditorView, format: MarkdownInlineFor
 
 export function indentMarkdownList(view: EditorView, direction: 'in' | 'out') {
   const selection = view.state.selection.main
-  const doc = view.state.doc.toString()
-  const edit = indentListItems(doc, selection.from, selection.to, direction)
+  const { state } = view
+  const tree = ensureSyntaxTree(state, selection.to, 20)
+  if (!tree) return false
+  const edit = indentListItems(state.doc.toString(), selection.from, selection.to, direction, tree)
 
   if (!edit) {
     return false
@@ -109,15 +112,35 @@ export function indentMarkdownList(view: EditorView, direction: 'in' | 'out') {
   return applyMarkdownEdit(view, edit)
 }
 
-export function readMarkdownSelectionState(view: EditorView, selection: { from: number; to: number } = view.state.selection.main): MarkdownSelectionState {
-  const doc = view.state.doc.toString()
+// The toolbar runs while a selection is moving. Inspect the touched lines
+// and enclosing block without flattening or parsing the whole note.
+function blockFormat(state: EditorState, from: number, to: number) {
+  const { doc } = state
+  const first = doc.lineAt(from)
+  const last = doc.lineAt(to > from && doc.lineAt(to).from === to ? to - 1 : to)
+  let node = syntaxTree(state).resolve(from, from === first.to ? -1 : 1)
+  while (node.parent) {
+    if (node.name === 'FencedCode' && last.to <= node.to) return 'code-block'
+    if ((node.name === 'Blockquote' || node.name === 'DisplayMath') && last.to <= node.to) {
+      const start = doc.lineAt(node.from).from
+      return detectSelectionBlockFormat(state.sliceDoc(start, node.to), from - start, to - start)
+    }
+    node = node.parent
+  }
+  const text = first.from === last.from ? first.text : state.sliceDoc(first.from, last.to)
+  return detectSelectionBlockFormat(text, from - first.from, to - first.from)
+}
 
-  const { formats, link } = inlineSelection(view.state, selection, hasVisualEmphasis(view.state))
+export function readMarkdownSelectionState(view: EditorView, selection: { from: number; to: number } = view.state.selection.main): MarkdownSelectionState {
+  const { state } = view
+  const { formats, link } = inlineSelection(state, selection, hasVisualEmphasis(state))
+  const block = blockFormat(state, selection.from, selection.to)
+  const line = state.doc.lineAt(link.from)
   return {
-    blockFormat: detectSelectionBlockFormat(doc, selection.from, selection.to),
+    blockFormat: block,
     bold: formats.has('bold'),
     italic: formats.has('italic'),
     code: formats.has('code'),
-    linkUrl: selectedLinkUrl(doc, link.from, link.to),
+    linkUrl: block === 'code-block' || link.to > line.to ? '' : selectedLinkUrl(line.text, link.from - line.from, link.to - line.from),
   }
 }

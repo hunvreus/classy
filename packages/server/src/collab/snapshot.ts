@@ -1,5 +1,5 @@
+import { toTextReplacement } from '@classy/contracts/merge'
 import { entryRevision, noteWorkspace, type Transaction } from '@/db/operations'
-import { toTextReplacement } from './rewrite'
 import { eq, sql } from 'drizzle-orm'
 import type * as Yjs from 'yjs'
 import type { CollabStateResult } from './protocol'

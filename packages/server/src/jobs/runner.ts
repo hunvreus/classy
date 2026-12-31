@@ -58,7 +58,7 @@ export async function drainJobs(limit: number, cleanup: boolean) {
 }
 
 async function performJob(job: JobLease) {
-  if (job.type === 'refs.rename' || job.type === 'refs.move') return repairRename(job)
+  if (job.queue === 'refs') return repairRename(job)
   if (job.type === 'notification.deliver') return deliverNotification(job)
 
   if (job.type === 'export.create') {

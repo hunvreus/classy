@@ -55,6 +55,7 @@ export async function verifyNoteSwitch(browser, { origin, owner, workspace, hand
     const decoded = () => image.evaluate(async img => { await img.decode(); return img.naturalWidth })
     await ready('First').waitFor()
     assert.ok(await decoded())
+    assert.equal(await ready('First').evaluate(el => el === document.activeElement), false)
     await until(() => page.evaluate(async () => (await (await caches.open('classy-active-media')).keys()).length > 0))
     assert.equal(downloads.length, 1, 'Preview and offline storage must share the initial image download')
     await ready('First').locator('.cm-line').last().click()
@@ -103,7 +104,14 @@ export async function verifyNoteSwitch(browser, { origin, owner, workspace, hand
     assert.ok((await ready('First').textContent()).includes('ΩΠ from peer'))
     assert.equal(sockets, 1, 'The hidden writer must remain connected without presence')
     assert.equal(checks, 3)
-    await verifyCreate(page, { root, req, owner, until })
+    const created = await verifyCreate(page, { root, req, owner, until })
+    await row(a).click({ position: { x: 55, y: 12 } })
+    await ready('First').waitFor()
+    await row(created).click({ position: { x: 55, y: 12 } })
+    const reopened = page.locator('.cm-content[contenteditable=true]').filter({ hasText: 'New note test' })
+    await reopened.waitFor()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(await reopened.evaluate(el => el === document.activeElement), false, 'Creation focus replayed on return')
     await verifyLock(page, { create, handle, downloads })
   } finally {
     allowSocket.resolve()
@@ -124,6 +132,14 @@ async function verifyLock(page, { create, handle, downloads }) {
   await page.waitForFunction(() => document.querySelector('img.cm-preview-image')?.naturalWidth)
   const downloaded = downloads.length
   const session = '**/api/collab/' + id + '/session'
+  const hoverTable = async () => {
+    const { x, y, width, height } = await page.locator('.md-table-header').boundingBox()
+    await page.mouse.move(x + width / 2, y + height / 2)
+    await page.mouse.move(x + 3, y + 3)
+  }
+  const plus = page.locator('.md-table-add[data-border]')
+  await hoverTable()
+  assert.equal(await plus.count(), 1)
   const stable = await scroller.evaluateHandle(el => {
     const image = el.querySelector('img.cm-preview-image')
     const top = el.scrollTop
@@ -147,6 +163,7 @@ async function verifyLock(page, { create, handle, downloads }) {
       await Promise.all([page.waitForRequest(session), item.click()])
       await page.getByRole('menu').waitFor({ state: 'hidden' })
       assert.equal(await editor.count(), 0)
+      await hoverTable()
       assert.equal(await page.locator('.md-table-add').count(), 0)
       assert.ok(await stable.evaluate(check => check()), action + ' changed the view while waiting for access')
       mounted = await page.evaluate(() => performance.getEntriesByName('classy:workspace.note.editor-mounted').length)
@@ -156,7 +173,9 @@ async function verifyLock(page, { create, handle, downloads }) {
     await page.waitForFunction(before => performance.getEntriesByName('classy:workspace.note.editor-mounted').length > before, mounted)
     assert.ok(await stable.evaluate(check => check()), action + ' changed the view after access was confirmed')
     assert.equal(await editor.count(), action === 'Lock' ? 0 : 1)
-    assert.equal(await page.locator('.md-table-add').count(), action === 'Lock' ? 0 : 2)
+    assert.equal(await page.locator('.md-table-editable .md-table-add').count(), action === 'Lock' ? 0 : 2)
+    await hoverTable()
+    assert.equal(await plus.count(), action === 'Lock' ? 0 : 1)
     assert.equal(downloads.length, downloaded, action + ' fetched the image again')
   }
 }
@@ -176,10 +195,11 @@ async function verifyCreate(page, { root, req, owner, until }) {
   await page.waitForURL(url => url.pathname.endsWith('/notes/' + id))
   const editor = page.locator('.cm-content[contenteditable=true]')
   await editor.waitFor()
-  await editor.click()
+  await until(() => editor.evaluate(el => el === document.activeElement))
   await page.keyboard.insertText('New note test')
   const head = () => req(owner, 'sync/files/' + id + '/head')
   await until(async () => (await head()).text.includes('New note test'))
   assert.equal((await head()).text, 'New note test')
   assert.ok(!sessions.includes('/api/collab/' + id + '/session'), 'Creation must deliver the first session')
+  return id
 }

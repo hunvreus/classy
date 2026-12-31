@@ -1,6 +1,6 @@
 import { isExternalHref, noteShortestAliases } from '@classy/contracts/workspace-links'
 import { decodeLinkPath } from '@classy/contracts/link-target'
-import { and, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, eq, exists, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import { posix } from 'node:path'
 
 import { db } from '@/db'
@@ -13,7 +13,7 @@ import { leasedWrite, type JobLease } from '@/server/jobs/service'
 import { publishAgentNoteEvent } from '@/server/agents/events'
 import { publishWorkspaceEvent } from '@/server/workspace/events'
 import { createWorkspaceResolveGraph, resolveWorkspaceHref, sourceFolderPathFor as sourceFolderPath } from '@/server/workspace/resolve'
-import { renamePrefix } from './rename'
+import { renamePrefix } from './queue'
 import { parseRefs, type ParsedRef } from './parse'
 
 export function reindexNoteRefs(note: Pick<typeof notes.$inferSelect, 'id' | 'workspaceId'>) {
@@ -101,18 +101,39 @@ type RenamedSource = {
   links: Map<string, Pick<typeof refs.$inferSelect, 'targetType' | 'targetId' | 'resolvedPath'>>
 }
 
-// While a rename is waiting for its inbound links to be rewritten, resolving
-// the old text again could redirect it to a different note with the old name.
+// Until repair finishes, preserve both incoming IDs and the destinations
+// of relative links inside a moved tree, even if someone reuses an old path.
 async function pendingRenames(tx: Transaction, workspaceId: string, batch: string[], completing?: string) {
-  const rows = await tx.select({
+  const other = completing ? ne(jobs.id, completing) : undefined
+  const direct = tx.select({ id: jobs.id }).from(jobs).where(and(other, or(
+    and(eq(refs.targetType, 'note'), eq(jobs.id, sql`${renamePrefix.note} || ${refs.targetId}`)),
+    and(eq(refs.targetType, 'file'), eq(jobs.id, sql`${renamePrefix.file} || ${refs.targetId}`)),
+    and(eq(jobs.type, 'refs.move'), eq(jobs.id, sql`${renamePrefix.note} || ${refs.sourceNoteId}`)),
+  )))
+  const roots = sql`select payload ->> '$.folderId' from ${jobs}
+    where type = 'refs.folder' and payload ->> '$.workspaceId' = ${workspaceId}
+      ${other ? sql`and ${other}` : sql.empty()}`
+  const moving = tx.$with('moving', { id: folders.id }).as(sql`
+    ${folderTree(workspaceId, roots)} select id from folder_tree
+  `)
+  const descendants = (table: typeof notes | typeof files) =>
+    tx.select({ id: table.id }).from(table).where(and(
+      eq(table.workspaceId, workspaceId), isNull(table.deletedAt),
+      inArray(table.parentFolderId, tx.select().from(moving)),
+    ))
+  // Unary + keeps SQLite on the source index (at most 32 notes), avoiding
+  // a scan of every internal link in the workspace on a single edit.
+  const rows = await tx.with(moving).select({
     source: refs.sourceNoteId, href: refs.rawHref, targetType: refs.targetType,
     targetId: refs.targetId, resolvedPath: refs.resolvedPath,
-  }).from(refs).innerJoin(jobs, or(
-    and(eq(refs.targetType, 'note'), eq(jobs.id, sql`${renamePrefix} || ${refs.targetId}`)),
-    and(eq(jobs.type, 'refs.move'), eq(jobs.id, sql`${renamePrefix} || ${refs.sourceNoteId}`)),
-  )).where(and(
-    eq(refs.workspaceId, workspaceId), inList(refs.sourceNoteId, batch), inArray(refs.targetType, ['note', 'file']),
-    completing ? ne(jobs.id, completing) : undefined,
+  }).from(refs).where(and(
+    eq(sql`+${refs.workspaceId}`, workspaceId), inList(refs.sourceNoteId, batch), inArray(refs.targetType, ['note', 'file']),
+    or(
+      exists(direct),
+      inArray(refs.sourceNoteId, descendants(notes)),
+      and(eq(refs.targetType, 'note'), inArray(refs.targetId, descendants(notes))),
+      and(eq(refs.targetType, 'file'), inArray(refs.targetId, descendants(files))),
+    ),
   ))
   return new Map(rows.map(row => [row.source + ':' + row.href, row]))
 }
@@ -214,14 +235,17 @@ function matchesName(href: string, names: ReadonlySet<string>) {
   return !name || name === '.' || name === '..' || names.has(name)
 }
 
-export async function resolvePendingRefs(workspaceId: string, names: ReadonlySet<string>, moved?: Set<string>) {
+export async function resolvePendingRefs(
+  workspaceId: string, names: ReadonlySet<string>, moved?: Set<string>, job?: JobLease,
+) {
   const sources = new Set<string>()
   for await (const rows of linkPages(workspaceId, 'unresolved')) {
+    job?.signal?.throwIfAborted()
     for (const row of rows) {
       if (moved?.has(row.source) || matchesName(row.href, names)) sources.add(row.source)
     }
   }
-  await reindexSources(workspaceId, [...sources])
+  await reindexSources(workspaceId, [...sources], job)
 }
 
 // Root, relative and bare links all end in the same basename. SQLite lower()

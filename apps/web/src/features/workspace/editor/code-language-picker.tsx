@@ -50,8 +50,8 @@ export function CodeLanguagePicker({
   }, [request.anchor])
 
   function select(token: string) {
-    if (applyInline(request, token)) {
-      const { view, from } = request
+    const { view, from } = request.target
+    if (applyInline(request.target, token)) {
       const line = view.state.doc.lineAt(from)
       if (line.number < view.state.doc.lines)
         view.dispatch({ selection: { anchor: view.state.doc.line(line.number + 1).from } })

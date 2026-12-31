@@ -2,7 +2,6 @@ import { useState, type ReactElement, type RefObject } from "react";
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
-import { selectAxis } from "@/lib/editor/table-selection";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -13,13 +12,10 @@ import {
   ContextMenuSubContent,
   ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
-import {
-  allowed,
-  pointedCell,
-  tableEdit,
-  type TableAction,
-  type TablePosition,
-} from "@/lib/editor/tables";
+import { canEdit } from "@/lib/editor/helpers";
+import { allowed, tableEdit, type TableAction } from "@/lib/editor/table-commands";
+import { pointedCell, selectAxis } from "@/lib/editor/table-selection";
+import type { TablePosition } from "@/lib/editor/tables";
 
 export function TableMenu({
   editor,
@@ -45,7 +41,7 @@ export function TableMenu({
         variant={action.startsWith("Delete") ? "destructive" : "default"}
         onSelect={() => {
           const view = editor.current;
-          if (!view || view.state.doc !== snapshot || view.state.readOnly) return;
+          if (!view || view.state.doc !== snapshot || !canEdit(view.state)) return;
           const spec = tableEdit(view.state, target, action);
           if (spec) view.dispatch(spec);
         }}
@@ -67,8 +63,11 @@ export function TableMenu({
         onContextMenuCapture={(event) => {
           if (!enabled) return;
           const view = editor.current;
-          const target = view && pointedCell(view, event.target);
-          if (!view || !target || view.state.readOnly) {
+          // Moving the caret on right-click can replace the cell span before
+          // contextmenu fires, leaving the row as the event target.
+          const target = view && (pointedCell(view, event.target) ??
+            pointedCell(view, view.dom.ownerDocument.elementFromPoint(event.clientX, event.clientY)));
+          if (!view || !target || !canEdit(view.state)) {
             event.stopPropagation();
             return;
           }
@@ -125,6 +124,8 @@ export function TableMenu({
         {actions("Sort ascending", "Sort descending")}
         <ContextMenuSeparator />
         {actions("Delete row", "Delete column")}
+        <ContextMenuSeparator />
+        {actions("Delete table")}
       </ContextMenuContent>
     </ContextMenu>
   );

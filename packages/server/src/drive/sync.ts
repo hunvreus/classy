@@ -19,9 +19,12 @@ import { digest, DriveError, type Projection } from './room'
 import type { Room } from './room'
 import type { applyRefRewriteToActiveCollabDoc } from '@/server/collab/invalidation'
 
-type LiveText = (note: string) => Promise<string | undefined>
 type Disk = { room(file: string, projection: Projection): Room }
-type Rewrite = typeof applyRefRewriteToActiveCollabDoc
+type Documents = {
+  liveText(file: string): Promise<string | undefined>
+  checkpoint?(file: string): Promise<void>
+  rewrite?: typeof applyRefRewriteToActiveCollabDoc
+}
 const label = z.object({ name: z.string().trim().min(1).max(80) })
 const scope = (file: string) => 'note:' + file
 
@@ -58,11 +61,16 @@ async function access(file: string, device: string, verified?: Awaited<ReturnTyp
   return { note, userId: token.userId }
 }
 
-function projection(file: string, liveText: LiveText, rewrite?: Rewrite): Projection {
+function projection(file: string, { liveText, checkpoint, rewrite }: Documents): Projection {
   return {
     async read(actor) {
+      // A browser can clear its draft on a match. Node must first save,
+      // then read the name and Markdown together, rechecking access after
+      // the wait. The Worker already journals live edits before broadcast.
+      const save = actor.startsWith('web:') && checkpoint
+      if (save) await save(file)
       const { note } = await access(file, actor)
-      const text = await liveText(file) ?? note.content
+      const text = save ? note.content : await liveText(file) ?? note.content
       return { text, path: markdownFilename(note.name, file), deleted: false, durableText: text === note.content ? undefined : note.content }
     },
     async write(actor, before, next) {
@@ -181,8 +189,9 @@ export function createTreeApi(first: (file: string, deviceId: string, authorizat
   return app
 }
 
-export function createSyncApi(disk: Disk, liveText: LiveText, rewrite?: Rewrite) {
-  const app = createTreeApi((file, actor) => disk.room(file, projection(file, liveText, rewrite)).history(actor, 1))
+export function createSyncApi(disk: Disk, documents: Documents) {
+  const room = (file: string) => disk.room(file, projection(file, documents))
+  const app = createTreeApi((file, actor) => room(file).history(actor, 1))
 
   async function open(c: Context) {
     const file = id.parse(c.req.param('file'))
@@ -192,11 +201,11 @@ export function createSyncApi(disk: Disk, liveText: LiveText, rewrite?: Rewrite)
       const userId = await account(c.req.raw)
       await requireNoteAccess(userId, file, 'edit')
       const actor = 'web:' + userId
-      return { actor, room: disk.room(file, projection(file, liveText, rewrite)) }
+      return { actor, room: room(file) }
     }
     const device = await syncDevice(c.req.header('Authorization'))
     await access(file, device.id, device)
-    return { actor: device.id, room: disk.room(file, projection(file, liveText, rewrite)) }
+    return { actor: device.id, room: room(file) }
   }
 
   app.get('/files/:file/head', async c => {

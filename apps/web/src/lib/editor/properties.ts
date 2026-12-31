@@ -10,6 +10,8 @@ import type { PropertyTableData } from '@/features/workspace/editor/property-tab
 import { destroyWidget, renderWidget } from '@/features/workspace/editor/widget-root'
 import { canEdit } from './helpers'
 import { hasPrimaryModifier } from './modifiers'
+import { firstTableCell } from './tables'
+import { tablePosition } from './table-selection'
 
 // Reserve the editing controls while a writable note is displaying its initial snapshot.
 export const pendingPropertyControls = Facet.define<boolean, boolean>({ combine: values => values.includes(true) })
@@ -40,18 +42,19 @@ export function addProperty(view: EditorView) {
   return true
 }
 
-function enterProperties(view: EditorView, title = false) {
+function enterProperties(view: EditorView, key: 'Tab' | 'Shift-Tab' | 'ArrowUp') {
   const { main, ranges } = view.state.selection
   const block = view.state.field(field).iter()
   if (!block.value || !main.empty || ranges.length > 1) return false
   const first = Math.min(view.state.doc.length, block.to ? block.to + 1 : 0)
   if (view.state.doc.lineAt(main.head).from !== first) return false
+  if (key !== 'ArrowUp' && tablePosition(view.state)) return false
   // The first Markdown line may span several visual lines.
   const above = view.moveVertically(main, false).head
   if (above >= first && above < main.head) return false
   const host = view.contentDOM.querySelector('.cm-properties')
   if (!host) return false
-  if (!title && focusRow(host.querySelector('.cm-property-row:last-of-type'))) return true
+  if (key !== 'Tab' && focusRow(host.querySelector('.cm-property-row:last-of-type'))) return true
   host.querySelector<HTMLButtonElement>('.cm-property-title')?.focus()
   return true
 }
@@ -61,7 +64,8 @@ function focusBody(view: EditorView) {
   const block = view.state.field(field).iter()
   const start = block.value && block.to ? Math.min(block.to + 1, view.state.doc.length) : 0
   const head = view.state.selection.main.head
-  const anchor = view.state.doc.lineAt(head).from === start ? head : start
+  const anchor = head !== start && view.state.doc.lineAt(head).from === start
+    ? head : firstTableCell(view.state, view.state.doc.lineAt(start)) ?? start
   view.dispatch({ selection: { anchor }, scrollIntoView: true })
 }
 
@@ -164,8 +168,8 @@ export const properties = [
     return { effects: setSearchQuery.of(new SearchQuery({ ...query, test: bodyMatch })) }
   }),
   Prec.high(keymap.of([
-    { key: 'ArrowUp', run: view => enterProperties(view) },
-    { key: 'Tab', run: view => enterProperties(view, true), shift: view => enterProperties(view) },
+    { key: 'ArrowUp', run: view => enterProperties(view, 'ArrowUp') },
+    { key: 'Tab', run: view => enterProperties(view, 'Tab'), shift: view => enterProperties(view, 'Shift-Tab') },
   ])),
   // The closing fence owns its line break. If the file ends at the fence,
   // materialize the first body line only when the user actually types.

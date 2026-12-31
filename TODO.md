@@ -72,8 +72,8 @@ This file tracks unresolved implementation work. See [engineering documentation]
 
 ## Editor
 
+- Check table and empty-cell announcements with VoiceOver and mixed text, grid and PNG clipboard data from Office on macOS and Windows.
 - Check slash and both sidebar shortcuts with non-US keyboard layouts. Verify that partial and nested selections in link labels survive formatting with touch handles on iOS.
-
 - Verify per-note mode persistence, browser storage pressure and draft recovery with large offline attachments on Safari and iOS.
 
 ## Files and references
@@ -85,6 +85,7 @@ This file tracks unresolved implementation work. See [engineering documentation]
 
 ## Sharing and permissions
 
+- Fix embedded images showing “not found” for a guest with **Can view** on the folder containing both the note and the image. The shared workspace response currently returns an empty file list. Keep files outside the guest’s access private.
 - Decide whether to support direct file grants for sharing a single file without exposing sibling entries.
 - Add private/restricted folders and notes if product needs workspace-internal privacy.
 - Add draft notes if product needs unpublished workspace content.
@@ -93,6 +94,7 @@ This file tracks unresolved implementation work. See [engineering documentation]
 
 ## Hosted deployment
 
+- Reduce startup JavaScript on hosted login, public notes and onboarding. The hosted Worker loads 731,302 bytes on login and public notes and 779,542 bytes on onboarding. Recheck against the 535,000 and 770,000 byte budgets in `scripts/test/startup.mjs`.
 - Verify that the live app origin serves anonymous JSON at `/api/navigation/session` and `/api/navigation/auth-methods` before signing the desktop release. The current host redirects to HTML.
 - Configure protected signing and release environments, test the tag pipeline, inspect the draft packages and verify the public contact inbox receives security reports.
 

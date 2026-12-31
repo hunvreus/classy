@@ -76,16 +76,9 @@ export function editorFileSelectExtension(options: FileUploadOptions) {
               const { mode, position } = effect.value
               const view = this.view
               if (!options.enabled || !canEdit(view.state)) continue
-              const doc = update.state.doc
               requestInline(view, {
                 kind: 'insert', mode, from: position, to: position,
-                upload: async files => {
-                  if (view.state.doc !== doc) {
-                    toast.error('The note changed. Reopen the editor action and try again.')
-                    return false
-                  }
-                  return insertFilesIntoEditor(view, files, options, position, mode)
-                },
+                upload: (files, at) => insertFilesIntoEditor(view, files, options, at, mode),
               })
             }
           }
@@ -136,7 +129,7 @@ async function insertFilesIntoEditor(
         }
         const position = target.position
         let text = markdown
-        if (mode === 'drop') text = dropText(view.state.doc, position, markdown)
+        if (mode === 'drop') text = dropText(view.state, position, markdown)
         else if (mode) text = (view.state.doc.lineAt(position).from < position ? '\n' : '') + markdown + '\n'
         else if (!offline && shouldInsertBlockBreak(view, position)) text = '\n' + markdown + '\n'
         const cursor = view.state.selection.main

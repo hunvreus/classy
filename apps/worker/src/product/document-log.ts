@@ -1,6 +1,6 @@
+import { toTextReplacement } from '@classy/contracts/merge'
 import * as Y from 'yjs'
 import { flushRoomState, loadOrCreateDocState } from '@/server/collab/state'
-import { toTextReplacement } from '@/server/collab/rewrite'
 import type { VersionActorInput } from '@/server/workspace/history'
 import { versionEdit, type VersionEditInput } from '@/server/workspace/version-attribution'
 

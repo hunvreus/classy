@@ -16,6 +16,8 @@ import {
 import { ApiError } from '@/server/api-error'
 import { runUniqueMutation } from '@/server/db-errors'
 import { notifyFileChange, removeEntryRefs } from '@/server/refs/indexing'
+import { queueRename } from '@/server/refs/queue'
+import { runPendingRename } from '@/server/refs/rename'
 import { listResourceRefs, reconcileTargetRefs } from '@/server/refs/service'
 import { readObject } from '@/server/storage/object-store'
 import { requireEntryParent, restoreParent } from '@/server/workspace/entry'
@@ -283,11 +285,8 @@ async function updateFilePath(
   check: CheckAccess,
 ): Promise<FileRow> {
   if (row.state === 'uploading') throw new ApiError(409, 'File upload in progress')
-  const next = await relocateFile(row, input, check)
-  await reconcileTargetRefs({
-    actor, workspaceId: row.workspaceId, aliases: [next.name], fileIds: [row.id],
-  })
-
+  const next = await relocateFile(row, { ...input, actor }, check)
+  await runPendingRename('file', row.id)
   return next
 }
 
@@ -305,7 +304,7 @@ async function requireCurrentFile(tx: Pick<typeof db, 'query'>, row: FileRow) {
   if (!current) throw new ApiError(409, 'File changed. Refresh and try again.')
 }
 
-type FileDestination = Pick<FileRow, 'name' | 'parentFolderId'> | { restoreBy: string }
+type FileDestination = (Pick<FileRow, 'name' | 'parentFolderId'> & { actor: ActorRef }) | { restoreBy: string }
 
 async function relocateFile(row: FileRow, destination: FileDestination, check: CheckAccess) {
   const { id, workspaceId } = row
@@ -329,6 +328,9 @@ async function relocateFile(row: FileRow, destination: FileDestination, check: C
       updatedAt: new Date().toISOString(),
     }
     await tx.update(files).set(changes).where(eq(files.id, id))
+    if ('actor' in destination && changes.path !== row.path) {
+      await queueRename(tx, { workspaceId, fileId: id, name: changes.name, actor: destination.actor })
+    }
     return { ...row, ...changes }
   }), 'Unable to allocate file name'))
 }

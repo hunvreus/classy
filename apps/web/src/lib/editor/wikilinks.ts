@@ -80,6 +80,7 @@ export function wikilinkExtension(
       return null;
     },
     update(value, tr) {
+      if (!canEdit(tr.state)) return null;
       let move = 0;
       let browse: boolean | undefined;
 

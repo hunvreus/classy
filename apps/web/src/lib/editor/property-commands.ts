@@ -11,7 +11,7 @@ type PropertyCommand =
   | { kind: 'remove'; row: PropertyRow }
   | { kind: 'save'; row: PropertyRow; change: PropertyChange; resolve?: 'keep' | 'restore' }
 
-const emptyHeader: PropertyHeader = { source: '', offset: 0, length: 0 }
+const emptyHeader: PropertyHeader = { start: 0, source: '', offset: 0, length: 0 }
 
 export function propertyActions(view: EditorView, host: HTMLElement, snapshot = emptyHeader, request?: number) {
   const currentDraft = () => host.isConnected && request !== undefined && request === view.state.field(propertySession).draft?.request
@@ -40,7 +40,7 @@ export function propertyActions(view: EditorView, host: HTMLElement, snapshot = 
 function writeProperty(view: EditorView, snapshot: PropertyHeader, command: PropertyCommand) {
   if (!canEdit(view.state)) return false
   const { rows, header, edits, draft: current } = view.state.field(propertySession)
-  const plan = propertyEdits(header ?? emptyHeader)
+  const plan = propertyEdits(header ?? { ...emptyHeader, offset: Number(view.state.sliceDoc(0, 1) === '\uFEFF') })
   const effects: StateEffect<unknown>[] = []
   let changes: PropertyPatch | undefined
   if (command.kind === 'create') {

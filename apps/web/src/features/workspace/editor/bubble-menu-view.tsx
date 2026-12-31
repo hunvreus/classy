@@ -2,7 +2,7 @@ import { LinkInput, type LinkOptions } from './link-input'
 import { shortcutLabel, type Shortcut } from '@/lib/editor/shortcuts'
 import { closeHoverTooltips, repositionTooltips, type EditorView } from '@codemirror/view'
 import {
-  Sigma,
+  InlineMath,
   Bold as BoldIcon,
   Ellipsis as EllipsisIcon,
   Check as CheckIcon,
@@ -67,7 +67,7 @@ const BLOCK_OPTIONS: Array<{ label: string; value: MarkdownBlockFormat }> = [
   { label: 'Task list', value: 'task-list' },
   { label: 'Quote', value: 'quote' },
   { label: 'Callout', value: 'callout' },
-  { label: 'Math', value: 'math' },
+  { label: 'Math block', value: 'math' },
   { label: 'Code block', value: 'code-block' },
 ]
 
@@ -201,7 +201,7 @@ export function EditorBubbleMenuView({
                   </Toggle>
                 ))}
                 <ToolbarButton label="Inline math" onClick={() => toggleInlineMath(view)}>
-                  <Sigma />
+                  <InlineMath />
                 </ToolbarButton>
                 <ToolbarButton label="Clear inline formatting" onClick={() => clearMarkdownInline(view)}>
                   <RemoveFormattingIcon />

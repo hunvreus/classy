@@ -33,7 +33,7 @@ export function editorExtensions({
     linkFormat,
   }
   return {
-    files: previews.files ? getWikilinkTargets : undefined,
+    files: getWikilinkTargets,
     folder: linkFormat.currentFolderPath,
     properties: {
       previews,

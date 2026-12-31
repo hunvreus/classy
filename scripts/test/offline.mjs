@@ -426,11 +426,13 @@ export async function verifyOffline({ origin, cookie, handle, workspace, note, o
     const otherMarker = 'Background' + Date.now()
     await editor.click()
     await page.keyboard.type(otherMarker)
-    // Load a language for the first time without a network connection.
-    await page.keyboard.insertText('\n\n```lua\nlocal total = 42\n```')
+    // Load a language and typeset a formula for the first time while offline.
+    await page.keyboard.insertText('\n\n```lua\nlocal total = 42\n```\n\n$$\n\\frac{1}{2}\n$$')
     const lua = editor.locator('.cm-line').filter({ hasText: 'local total = 42' })
     await lua.locator('.tok-keyword').waitFor()
     assert.equal(await lua.locator('.tok-number').innerText(), '42')
+    await editor.locator('.katex-display .katex-html .mfrac').waitFor()
+    assert.ok(await page.evaluate(async () => (await document.fonts.load('16px KaTeX_Main')).length > 0))
     await page.goto('/')
     await editor.waitFor()
     await editor.click()

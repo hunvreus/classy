@@ -4,8 +4,24 @@ import { WebSocket } from 'ws'
 
 // A second socket observing an update proves that it reached the room
 // before the lock/trash request, independently of the autosave interval.
-export async function verifyCheckpoints({ cookie, guest, workspace, req, connect, disconnect, until }) {
+export async function verifyCheckpoints({ cookie, guest, workspace, req, connect, disconnect, until, worker }) {
   const root = 'workspaces/' + workspace
+  // On Node a browser can clear its draft as soon as the sync head matches.
+  // Check the saved Markdown while both sockets are still open.
+  if (!worker) {
+    const id = (await req(cookie, root + '/notes', {}, 'POST', 201)).id
+    const session = 'collab/' + id + '/session'
+    const first = await connect(cookie, session)
+    const second = await connect(cookie, session)
+    first.text.insert(0, 'Before autosave')
+    await until(() => second.text.toString() === 'Before autosave')
+    const head = await req(cookie, 'sync/files/' + id + '/head')
+    assert.equal(head.text, 'Before autosave')
+    assert.equal((await req(cookie, root + '/notes/' + id)).content, head.text)
+    assert.equal(head.path, 'Before autosave.md')
+    assert.equal((await req(cookie, 'sync/files/' + id + '/head')).rev, head.rev)
+    disconnect()
+  }
   const results = {}
   for (const action of ['lock', 'trash', 'trashFolder']) {
     const parentFolderId = action === 'trashFolder'

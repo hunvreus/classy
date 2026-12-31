@@ -26,13 +26,17 @@ export function observeNote(doc: Y.Doc, note: Note, userId: string, signal: Abor
   let online = false
   let dirty = false
 
-  function schedule() {
+  function schedule(retry = false) {
     clearTimeout(timer)
     if (!online || !dirty) return
     timer = setTimeout(() => {
       dirty = false
-      void acknowledge(userId, note.id).catch(() => undefined)
-      void refreshMedia(userId, note, true).catch(() => undefined)
+      void acknowledge(userId, note.id).then(status => {
+        if (status !== 'busy' || retry || dirty || signal.aborted) return
+        dirty = true
+        schedule(true)
+      }).catch(() => undefined)
+      if (!retry) void refreshMedia(userId, note, true).catch(() => undefined)
     }, 1800)
   }
 
@@ -63,6 +67,14 @@ export function observeNote(doc: Y.Doc, note: Note, userId: string, signal: Abor
   }, { once: true })
   return {
     pending: () => !!release,
+    retry() {
+      // The failed delta may be missing from the journal. Preserve the complete
+      // text before letting a new permission check replace the read-only view.
+      if (!release || signal.aborted || journal(text.toString(), 'snapshot') !== 'saved') return false
+      release()
+      release = undefined
+      return true
+    },
     ownsDraft: journal.ownsDraft,
     connected(value: boolean) {
       online = value

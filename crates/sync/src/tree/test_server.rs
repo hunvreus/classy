@@ -130,6 +130,197 @@ fn own_save_echo_skips_the_note_room() -> Result<()> {
     Ok(())
 }
 
+struct Replica {
+    root: tempfile::TempDir,
+    state: tempfile::TempDir,
+    endpoint: String,
+    client: Client,
+}
+
+impl Replica {
+    fn open(url: &str) -> Result<Self> {
+        let replica = Self {
+            root: tempfile::tempdir()?,
+            state: tempfile::tempdir()?,
+            endpoint: format!("{url}/files/a"),
+            client: Client::new(),
+        };
+        replica.pass(None)?;
+        Ok(replica)
+    }
+
+    fn pass(&self, resolve: Option<String>) -> Result<()> {
+        sync(
+            &Recovery {
+                resolve,
+                ..Recovery::default()
+            },
+            self.root.path(),
+            self.state.path(),
+            None,
+            &self.endpoint,
+            "test",
+            &self.client,
+        )
+    }
+
+    fn file(&self) -> PathBuf {
+        self.root.path().join("A.md")
+    }
+
+    fn journal(&self) -> Result<Connection> {
+        open_replica(self.state.path(), &self.endpoint)
+    }
+}
+
+#[test]
+fn invalid_edits_never_block_corrected_text_even_with_an_old_journal() -> Result<()> {
+    let (url, worker) = server(vec![
+        ("GET /files/a/head?stamp=1", HEAD),
+        ("POST /files/a/operations", r#"{"rev":2}"#),
+        ("GET /files/a/history/2?stamp=1", SAVED),
+    ]);
+    let replica = Replica::open(&url)?;
+    let path = replica.file();
+    let db = replica.journal()?;
+    for invalid in [
+        "a".repeat(128001),
+        "😀".repeat(64001),
+        "bad\0text".into(),
+        "\u{feff}text".into(),
+    ] {
+        fs::write(&path, &invalid)?;
+        let error = replica.pass(None).unwrap_err();
+        assert!(needs_attention(&error), "{error}");
+        assert_eq!(fs::read_to_string(&path)?, invalid);
+        assert!(
+            db.query_row("SELECT pending IS NULL FROM replica", [], |row| row
+                .get::<_, bool>(0))?
+        );
+    }
+    let legacy = serde_json::json!({"action":"edit","op":"old","base":1,"text":"a".repeat(128001)});
+    db.execute("UPDATE replica SET pending=?", [legacy.to_string()])?;
+    fs::write(&path, "saved")?;
+    replica.pass(None)?;
+    worker.join().unwrap();
+    assert_eq!(fs::read_to_string(&path)?, "saved");
+    Ok(())
+}
+
+#[test]
+fn definitive_rejection_releases_the_request_but_a_lost_reply_keeps_it() -> Result<()> {
+    let mut prior = None;
+    let mut expected = ["original", "original", "saved"].into_iter();
+    let (url, worker) = serve(
+        vec![
+            ("GET /files/a/head?stamp=1", HEAD),
+            ("POST /files/a/operations", "drop-response"),
+            (
+                "POST /files/a/operations",
+                "HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\n\r\n",
+            ),
+            ("POST /files/a/operations", r#"{"rev":2}"#),
+            ("GET /files/a/history/2?stamp=1", SAVED),
+        ],
+        |_| {},
+        move |edit| {
+            assert_eq!(Some(edit.text.as_str()), expected.next());
+            if let Some(id) = &prior {
+                assert_eq!(edit.op == *id, edit.text == "original");
+            } else {
+                prior = Some(edit.op);
+            }
+        },
+    );
+    let replica = Replica::open(&url)?;
+    let path = replica.file();
+    fs::write(&path, "original")?;
+    assert!(!needs_attention(&replica.pass(None).unwrap_err()));
+    fs::write(&path, "saved")?;
+    assert!(needs_attention(&replica.pass(None).unwrap_err()));
+    replica.pass(None)?;
+    worker.join().unwrap();
+    assert_eq!(fs::read_to_string(&path)?, "saved");
+    Ok(())
+}
+
+#[test]
+fn a_closed_resolution_requires_fresh_review_before_publishing() -> Result<()> {
+    let (url, worker) = serve(
+        vec![
+            ("GET /files/a/head?stamp=1", HEAD),
+            (
+                "POST /files/a/operations",
+                "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n",
+            ),
+            ("GET /files/a/head", HEAD),
+            ("GET /files/a/head", HEAD),
+            ("POST /files/a/operations", r#"{"rev":2}"#),
+            ("GET /files/a/history/2?stamp=1", SAVED),
+        ],
+        |_| {},
+        |edit| {
+            assert_eq!(edit.text, "saved");
+            if edit.op == "retry" {
+                assert_eq!(edit.conflict.as_deref(), Some("closed"));
+            } else {
+                assert_eq!(edit.action, "edit");
+                assert!(edit.conflict.is_none());
+            }
+        },
+    );
+    let replica = Replica::open(&url)?;
+    let path = replica.file();
+    fs::write(&path, "saved")?;
+    let db = replica.journal()?;
+    let pending = serde_json::json!({"action":"resolve","conflict":"closed","op":"retry","base":1,"text":"saved"});
+    db.execute("UPDATE replica SET pending=?", [pending.to_string()])?;
+    let err = replica.pass(None).unwrap_err();
+    let review = err
+        .downcast_ref::<Review>()
+        .context("Missing fresh comparison")?;
+    assert_eq!(fs::read_to_string(&path)?, "saved");
+    replica.pass(Some(review.receipt.clone()))?;
+    worker.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn rejected_local_resolution_keeps_the_review_until_acceptance() -> Result<()> {
+    let (url, worker) = server(vec![
+        ("GET /files/a/head?stamp=1", HEAD),
+        ("GET /files/a/head", HEAD),
+        (
+            "POST /files/a/operations",
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n",
+        ),
+        ("GET /files/a/head", HEAD),
+        ("GET /files/a/head", HEAD),
+        ("POST /files/a/operations", r#"{"rev":2}"#),
+        ("GET /files/a/history/2?stamp=1", SAVED),
+    ]);
+    let replica = Replica::open(&url)?;
+    fs::write(replica.file(), "saved")?;
+    let db = replica.journal()?;
+    db.execute("UPDATE replica SET conflict='local-review'", [])?;
+    let reviewed = || replica.pass(Some("local-review:1".into()));
+    assert!(needs_attention(&reviewed().unwrap_err()));
+    let error = replica.pass(None).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<Review>().unwrap().receipt,
+        "local-review:1"
+    );
+    reviewed()?;
+    worker.join().unwrap();
+    let clear: bool = db.query_row(
+        "SELECT pending IS NULL AND conflict IS NULL FROM replica",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(clear);
+    Ok(())
+}
+
 #[test]
 fn lost_merged_response_with_newer_save_enters_review_once() -> Result<()> {
     const MERGED: &str =

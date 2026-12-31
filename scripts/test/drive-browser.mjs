@@ -1,22 +1,7 @@
-import { readFile } from 'node:fs/promises'
-import tailwindcss from '@tailwindcss/vite'
-import { build as buildStyles } from 'vite'
-import { build } from 'esbuild'
-import { firefox } from 'playwright-core'
 import assert from 'node:assert/strict'
-
-async function loadStyles() {
-  if (process.env.CLASSY_EDITOR_CSS) return readFile(process.env.CLASSY_EDITOR_CSS, 'utf8')
-  const result = await buildStyles({
-    configFile: false,
-    logLevel: 'error',
-    plugins: [tailwindcss()],
-    build: { write: false, rolldownOptions: { input: 'apps/web/src/styles.css' } },
-  })
-  const css = [result].flat().flatMap(build => build.output).find(file => file.fileName.endsWith('.css'))
-  assert.ok(css, 'Vite did not emit the app stylesheet')
-  return css.source
-}
+import { readFile } from 'node:fs/promises'
+import { firefox } from 'playwright-core'
+import { buildEditorFixture } from './editor-fixture.mjs'
 
 async function checkFirstPaint(browser) {
   // Hold the application module back so a later React paint cannot mask a flash.
@@ -124,10 +109,7 @@ async function checkStyles(browser, styles) {
 }
 
 async function checkEditor() {
-  const { outputFiles } = await build({
-    entryPoints: ['scripts/test/drive-editor.ts'], bundle: true, write: false, platform: 'browser',
-    tsconfig: 'tsconfig.json', external: ['pdfjs-dist', 'pdfjs-dist/*'],
-  })
+  const { script, styles } = await buildEditorFixture()
   const browser = await firefox.launch()
   const errors = []
   try {
@@ -140,11 +122,10 @@ async function checkEditor() {
         : { contentType: 'text/html', body: '<!doctype html><body></body>' },
     ))
     await page.goto('http://classy.test/')
-    const styles = await loadStyles()
     await checkFirstPaint(browser)
     await checkStyles(browser, styles)
     await page.addStyleTag({ content: styles })
-    await page.addScriptTag({ content: outputFiles[0].text })
+    await page.addScriptTag({ content: script })
     // Keep the final quote mounted alongside the heading in CodeMirror's viewport.
     const viewportSize = page.viewportSize()
     await page.setViewportSize({ width: viewportSize.width, height: 2200 })
@@ -218,7 +199,10 @@ async function checkEditor() {
     const checkTask = async expected => {
       assert.deepEqual(await page.evaluate(() => [window.preview.read(), window.preview.shared()]), [expected, expected])
     }
+    await page.locator('section .cm-content').focus()
+    await page.waitForFunction(() => window.preview.cursorVisible(), undefined, { timeout: 2000 })
     await task.focus()
+    await page.waitForFunction(() => !window.preview.cursorVisible(), undefined, { timeout: 2000 })
     await page.keyboard.press('Space')
     assert.equal(await task.isChecked(), true)
     assert.equal(await task.evaluate(input => document.activeElement === input), true, 'Keep focus on task after Space')
@@ -309,6 +293,23 @@ async function checkEditor() {
       assert.equal(await selectedPhoto.count(), 1)
     }
     await closeBlock()
+    for (const [key, expected] of [['ArrowUp', 'Q' + missing], ['ArrowDown', missing + 'Q']]) {
+      await startBlock(missing)
+      await placeholder.click()
+      await press(key)
+      assert.equal(await selectedPhoto.count(), 0)
+      await checkBlock(missing)
+      await page.keyboard.type('Q')
+      await checkBlock(expected)
+      await closeBlock()
+    }
+    const labels = ['![Logo](assets/Logo.png)', '![[assets/Logo.png]]', '[![[assets/Logo.png]]](https://example.org)'].join('\n')
+    await startBlock(labels, 'no-files')
+    assert.deepEqual(await page.locator('.cm-embed-label').allTextContents(), ['Logo', 'Logo.png', 'Logo.png'])
+    assert.equal(await page.locator('.cm-image-fallback, .cm-preview-image').count(), 0)
+    await checkBlock(labels)
+    await closeBlock()
+
     const outsideRequests = []
     const recordPreview = request => {
       if (request.url().includes('/api/preview?')) outsideRequests.push(request.url())
@@ -502,6 +503,62 @@ async function checkEditor() {
     assert.equal(await rule.count(), 0)
     await checkBlock(visual)
     await closeBlock()
+    for (const [text, pos, key, expected] of [
+      ['- [foo](https://example.org)', 6, 'Enter', '- [foo](https://example.org)\n- '],
+      ...['[foo]', '[foo][]'].map(label => [
+        label + '\n\n[foo]: /note', 2, 'Enter', '[f][foo]\n[oo][foo]\n\n[foo]: /note',
+      ]),
+      ['- Existing\n\t- Last', 14, 'Shift+Tab', '- Existing\n- Last'],
+      ['---\ntext: |\n  ~~~\n---\n\n- One\n- Two', 32, 'Tab', '---\ntext: |\n  ~~~\n---\n\n- One\n  - Two'],
+    ]) {
+      await startBlock(text)
+      await page.evaluate(position => window.block.focus(position), pos)
+      await press(key)
+      await checkBlock(expected)
+      await closeBlock()
+    }
+
+    const footnoteDoc = 'Text[^a].\n\nBody\n\n[^a]: Old note'
+    await startBlock(footnoteDoc)
+    const footnoteText = page.getByRole('textbox', { name: 'Footnote text', exact: true })
+    await page.locator('.cm-footnote').click()
+    await footnoteText.fill('My draft')
+    await page.evaluate(() => window.block.replaceFromPeer(0, 0, 'Peer '))
+    assert.equal(await footnoteText.inputValue(), 'My draft')
+    assert.ok(await footnoteText.evaluate(input => input === document.activeElement))
+    await press('Enter')
+    const savedFootnote = 'Peer ' + footnoteDoc.replace('Old note', 'My draft')
+    await checkBlock(savedFootnote)
+    await page.locator('.cm-footnote').click()
+    await footnoteText.fill('Local text')
+    await page.evaluate(doc => window.block.replaceFromPeer(doc.indexOf('My draft'), doc.length, 'Peer text'), savedFootnote)
+    await press('Enter')
+    await checkBlock(savedFootnote.replace('My draft', 'Peer text'))
+    assert.equal(await footnoteText.inputValue(), 'Local text')
+    await page.getByRole('button', { name: 'Keep mine' }).click()
+    await checkBlock(savedFootnote.replace('My draft', 'Local text'))
+    await closeBlock()
+
+    const moved = 'Intro\n\n' + footnoteDoc + '\n\nParagraph.'.repeat(24)
+    await startBlock(moved)
+    await page.evaluate(() => window.block.replaceFromPeer(5, 5, 'duction'))
+    const updated = moved.replace('Intro', 'Introduction')
+    await checkBlock(updated)
+    await page.evaluate(() => window.block.focus(0))
+    await page.locator('.cm-footnote').click()
+    await page.getByRole('button', { name: 'Go to footnote' }).click()
+    assert.equal(await page.evaluate(() => window.block.head()), updated.lastIndexOf('[^a]'))
+    await page.locator('.cm-footnote-return').click()
+    assert.equal(await page.evaluate(() => window.block.head()), updated.indexOf('[^a]'))
+    await closeBlock()
+
+    await startBlock('Comment here', 'no-button')
+    await press('Shift+Home')
+    assert.equal(await page.getByRole('button', { name: 'Comment', exact: true }).count(), 0)
+    await press('ControlOrMeta+Shift+KeyM')
+    assert.equal(await page.evaluate(() => window.block.commentSelection()), 'Comment here')
+    await closeBlock()
+
     await startBlock('---\ntitle: Alice\n---\nBody')
     await page.getByLabel('Property name', { exact: true }).fill('author')
     await page.keyboard.press('Enter')
@@ -552,10 +609,11 @@ async function checkEditor() {
         const style = getComputedStyle(document.activeElement)
         const expected = document.createElement('span')
         expected.style.color = 'var(--destructive)'
+        expected.style.boxShadow = '0 0 0 2px color-mix(in oklab, var(--destructive) 22%, transparent)'
         document.body.append(expected)
-        const color = getComputedStyle(expected).color
+        const { color, boxShadow } = getComputedStyle(expected)
         expected.remove()
-        return style.borderColor === color && style.boxShadow !== 'none'
+        return style.borderColor === color && style.boxShadow.includes(boxShadow)
       })
       assert.ok(await field.evaluate(el => document.activeElement === el))
     }
@@ -814,12 +872,304 @@ async function checkEditor() {
     await press('ArrowUp')
     assert.ok(await page.evaluate(() => document.activeElement.matches('.cm-content')))
     await closeBlock()
-    await startBlock('$$x^2$$\n\nEnd')
-    await page.locator('.cm-rendered-DisplayMath math').click()
-    await page.locator('.cm-rendered-DisplayMath math').waitFor()
-    await press('Shift+ArrowRight')
-    assert.ok(await page.locator('.cm-line').first().innerText().then(text => text.includes('$$x^2$$')))
-    await checkBlock('$$x^2$$\n\nEnd')
+
+    const latex = page.getByRole('textbox', { name: 'LaTeX' })
+    const mathPopover = page.locator('[data-slot="popover-content"].cm-math-editor')
+    await startBlock('Compare `x` and $x$.\n\n~~~\nx\n~~~\n\n$$\nx\n$$', 'bubble')
+    await page.locator('.cm-rendered-DisplayMath .katex-html').waitFor()
+    await page.evaluate(() => document.fonts.ready)
+    const background = element => element.evaluate(el => getComputedStyle(el).backgroundColor)
+    const transparent = 'rgba(0, 0, 0, 0)'
+    const shape = element => element.evaluate(el => {
+      const style = getComputedStyle(el)
+      // The two hidden fences supply the code block's vertical padding.
+      const fence = el.querySelector('.cm-code-start')
+      return [style.borderRadius, getComputedStyle(fence ?? el).paddingInlineStart,
+        fence ? getComputedStyle(fence).height : style.paddingBlockStart].map(value => parseFloat(value).toFixed(1))
+    })
+    for (const [kind, selector] of [['InlineMath', '.tok-inline-code'], ['DisplayMath', '.cm-code-block']]) {
+      const formula = page.locator('.cm-rendered-' + kind)
+      const code = page.locator(selector)
+      await page.mouse.move(0, 0)
+      assert.equal(await background(formula), transparent)
+      const bounds = await formula.boundingBox()
+      assert.deepEqual(await shape(formula), await shape(code))
+      if (kind === 'DisplayMath') {
+        const block = await code.boundingBox()
+        assert.equal(bounds.width, block.width)
+        assert.equal(bounds.height, block.height)
+        assert.equal(bounds.height, (await formula.locator('..').boundingBox()).height)
+      }
+      if (await page.evaluate(() => matchMedia('(hover: hover)').matches)) {
+        await formula.hover({ position: { x: 4, y: bounds.height / 2 } })
+        assert.equal(await background(formula), await background(code))
+        assert.deepEqual(await formula.boundingBox(), bounds)
+      }
+    }
+    await page.mouse.move(0, 0)
+    await page.evaluate(() => window.block.sourceMode())
+    const codeBackground = await background(page.locator('.tok-inline-code'))
+    assert.notEqual(codeBackground, transparent)
+    assert.equal(await background(page.locator('.cm-math-inline')), codeBackground)
+    for (const selector of ['.cm-fenced-code-line', '.cm-math-line']) {
+      const lines = page.locator(selector)
+      assert.equal(await lines.count(), 3)
+      for (const line of await lines.all()) assert.equal(await background(line), codeBackground)
+    }
+    await closeBlock()
+
+    await startBlock('Area x^2', 'bubble')
+    await page.evaluate(() => window.block.view.dispatch({ selection: { anchor: 5, head: 8 } }))
+    const inlineMath = page.getByRole('button', { name: 'Inline math' })
+    await inlineMath.locator('[data-symbol="root-01"]').waitFor()
+    await inlineMath.click()
+    await checkBlock('Area $x^2$')
+    await page.locator('.cm-rendered-InlineMath .katex-html').waitFor()
+    await closeBlock()
+
+    for (const [kind, formula] of [['InlineMath', '$x^2$'], ['DisplayMath', '$$x^2$$']]) {
+      const original = 'Before\n\n' + formula + '\n\nAfter'
+      await startBlock(original, 'bubble')
+      const rendered = page.locator('.cm-rendered-' + kind + ' .katex-html')
+      await rendered.waitFor()
+      await page.evaluate(() => document.fonts.ready)
+      const glyph = await rendered.elementHandle()
+      const position = await glyph.boundingBox()
+      await rendered.click()
+      await latex.waitFor()
+      assert.ok(await glyph.evaluate(el => el.isConnected), kind + ' was remounted on open')
+      assert.deepEqual(await glyph.boundingBox(), position)
+      const syntax = mathPopover.getByRole('link', { name: 'LaTeX syntax' })
+      // Check dark mode on one popover without changing the rest of the editor.
+      const accent = await mathPopover.evaluate((el, dark) => {
+        el.parentElement.classList.toggle('dark', dark)
+        const swatch = el.appendChild(document.createElement('span'))
+        swatch.style.backgroundColor = 'var(--accent)'
+        const color = getComputedStyle(swatch).backgroundColor
+        swatch.remove()
+        return color
+      }, kind === 'InlineMath')
+      assert.notEqual(accent, await background(mathPopover))
+      assert.equal(await hoverBackground('.cm-math-editor button[data-variant="ghost"]'), accent)
+      assert.equal(await hoverBackground('.cm-math-editor a'), accent)
+      assert.equal(await syntax.evaluate(el => getComputedStyle(el).textDecorationLine), 'none')
+      if (kind === 'InlineMath') {
+        assert.ok(await latex.evaluate(el => el.matches('input[data-slot="input"]') && el.offsetHeight === 32))
+      } else {
+        assert.ok(await latex.evaluate(el => el.matches('textarea[data-slot="textarea"]')))
+      }
+      assert.equal(await mathPopover.evaluate(el => getComputedStyle(el).animationName), 'none')
+      const popoverPosition = await mathPopover.boundingBox()
+      await page.mouse.move(0, 0)
+      assert.equal(await background(page.locator('.cm-math-preview')), transparent)
+      assert.equal(await latex.inputValue(), 'x^2')
+      await press('Shift+ArrowRight')
+      assert.deepEqual(await mathPopover.boundingBox(), popoverPosition)
+      assert.ok(await latex.evaluate(el => el === document.activeElement))
+      await latex.fill('y^3')
+      await rendered.filter({ hasText: 'y' }).waitFor()
+      await page.waitForFunction(() => {
+        const editor = document.querySelector('.cm-math-editor').getBoundingClientRect()
+        const formula = document.querySelector('.cm-math-preview .katex-html').getBoundingClientRect()
+        return editor.top >= 0 && (editor.bottom <= formula.top || editor.top >= formula.bottom)
+      })
+      assert.ok(!await page.locator('.cm-content').innerText().then(text => text.includes('$')))
+      await checkBlock(original)
+      await page.evaluate(() => window.block.replaceFromPeer(0, 0, 'Peer '))
+      assert.ok(await latex.evaluate(el => el === document.activeElement))
+      await press('Enter')
+      await latex.waitFor({state: 'detached'})
+      await checkBlock('Peer ' + original.replace('x^2', 'y^3'))
+      await press('ControlOrMeta+z')
+      await checkBlock('Peer ' + original)
+      await page.locator('button.cm-rendered-' + kind).focus()
+      await press(kind === 'InlineMath' ? 'Space' : 'Enter')
+      await latex.waitFor()
+      await latex.fill('\\frac{1}{')
+      await press('Enter')
+      await mathPopover.getByRole('status').filter({ hasText: 'Invalid LaTeX syntax.' }).waitFor()
+      await checkErrorFocus(latex)
+      const invalidBorder = await latex.evaluate(el => getComputedStyle(el).borderColor)
+      await press('Tab')
+      assert.ok(await syntax.evaluate(el => document.activeElement === el))
+      assert.ok(await latex.evaluate((el, border) => {
+        const style = getComputedStyle(el)
+        return style.borderColor === border && style.boxShadow === 'none'
+      }, invalidBorder))
+      await checkBlock('Peer ' + original)
+      await latex.fill('z^2')
+      await page.evaluate(() => {
+        const start = window.block.read()[0].indexOf('x^2')
+        window.block.replaceFromPeer(start, start + 3, 'peer')
+      })
+      await mathPopover.getByRole('status').filter({ hasText: 'formula changed' }).waitFor()
+      assert.equal(await latex.inputValue(), 'z^2')
+      assert.ok(await mathPopover.getByRole('button', { name: 'Done' }).isDisabled())
+      await press('Escape')
+      await checkBlock('Peer ' + original.replace('x^2', 'peer'))
+      await closeBlock()
+    }
+    // Native MathML can squeeze matrices together and center each aligned row independently.
+    const aligned = String.raw`\begin{aligned}
+f(x) &= \int_{-\infty}^{\infty} e^{-x^2} \, dx = \sqrt{\pi} \\
+\sum_{n=1}^{\infty} \frac{1}{n^2} &= \frac{\pi^2}{6} \approx 1.64493 \\
+\mathbf{A} \mathbf{x} &= \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix} \begin{bmatrix} x_1 \\ x_2 \end{bmatrix}
+= \begin{cases} 0 & \text{if } x = 0 \\ 1 & \text{otherwise} \end{cases}
+\end{aligned}`
+    await startBlock('$$\nx\n$$', 'bubble')
+    // The fixture normally caps the editor at 320px. Exercise both a full and a short viewport.
+    await page.evaluate(() => { window.block.view.dom.style.height = '100dvh' })
+    const display = page.locator('.cm-rendered-DisplayMath')
+    await display.click()
+    const initialHeight = (await latex.boundingBox()).height
+    await latex.fill('a\n\nb')
+    assert.ok((await latex.boundingBox()).height > initialHeight)
+    await latex.fill(aligned)
+    await display.locator('.katex-html').filter({ hasText: 'otherwise' }).waitFor()
+    await page.evaluate(() => document.fonts.ready)
+    const equals = await display.evaluate(el => {
+      const rows = [...el.querySelectorAll('.katex-html .mord')].filter(row => row.textContent.startsWith('='))
+      return rows.map(row => row.querySelector('.mrel').getBoundingClientRect().left)
+    })
+    assert.equal(equals.length, 3)
+    assert.ok(Math.max(...equals) - Math.min(...equals) < 1, 'The leading equals signs must line up')
+    const arrays = display.locator('.mtable .mtable')
+    for (const grid of [arrays.first(), arrays.last()]) {
+      assert.ok(await grid.evaluate(el =>
+        el.lastElementChild.getBoundingClientRect().left > el.firstElementChild.getBoundingClientRect().right + 4),
+      'Matrix entries and cases need distinct columns')
+    }
+    assert.ok(await latex.evaluate(el => {
+      el.scrollTop = el.scrollHeight
+      return el.offsetHeight === parseFloat(getComputedStyle(el).maxHeight) && el.scrollTop > 0
+    }))
+    await page.setViewportSize({ width: 320, height: 384 })
+    await page.waitForFunction(() => {
+      const editor = document.querySelector('.cm-math-editor')
+      const box = editor.getBoundingClientRect()
+      return box.top >= 0 && box.bottom <= innerHeight && editor.scrollHeight <= editor.clientHeight + 1
+    })
+    assert.ok(await latex.evaluate(el => el.scrollHeight > el.clientHeight))
+    await page.setViewportSize(viewportSize)
+    await checkBlock('$$\nx\n$$')
+    await latex.fill('x')
+    assert.equal((await latex.boundingBox()).height, initialHeight)
+    await press('Escape')
+    await closeBlock()
+
+    await startBlock('', 'bubble')
+    await page.keyboard.type('/math')
+    const mathOption = page.locator('.cm-slashMenuItem').filter({hasText: 'Math block'})
+    await mathOption.locator('[data-symbol="math"]').waitFor()
+    await mathOption.click()
+    await latex.fill('a^2')
+    await page.locator('.cm-rendered-DisplayMath .katex-html').waitFor()
+    await checkBlock('')
+    await page.getByRole('button', {name: 'Done', exact: true}).click()
+    await checkBlock('$$\na^2\n$$')
+    await page.evaluate(() => window.block.sourceMode())
+    assert.equal(await page.locator('.cm-math-line').count(), 3)
+    assert.equal(await page.locator('.cm-math-delimiter').count(), 2)
+    assert.equal(await page.locator('.cm-content math').count(), 0)
+    await closeBlock()
+
+    await startBlock('', 'bubble')
+    await page.evaluate(() => window.block.sourceMode())
+    await page.keyboard.type('$$')
+    await checkBlock('$$\n\n$$')
+    assert.equal(await page.evaluate(() => window.block.head()), 3)
+    const shaded = page.locator('.cm-math-line')
+    assert.equal(await shaded.count(), 3)
+    assert.equal(await background(shaded.nth(1)), codeBackground)
+    await page.keyboard.type('a')
+    await press('Enter')
+    await press('Enter')
+    await page.keyboard.type('b')
+    await checkBlock('$$\na\n\nb\n$$')
+    assert.equal(await shaded.count(), 5)
+    for (const line of await shaded.all()) assert.equal(await background(line), codeBackground)
+    await closeBlock()
+
+    // Type straight through the trigger. The first character belongs to the
+    // draft, and cancelling or confirming must never leave a block-high caret.
+    await startBlock('', 'bubble')
+    await page.keyboard.type('$$x^2')
+    await latex.waitFor()
+    assert.equal(await latex.inputValue(), 'x^2')
+    await checkBlock('')
+    await press('Enter')
+    await latex.waitFor({ state: 'detached' })
+    const equation = '$$\nx^2\n$$'
+    await checkBlock(equation)
+    const equationButton = page.locator('button.cm-rendered-DisplayMath')
+    const caretBelow = () => page.waitForFunction(() => {
+      const block = document.querySelector('.cm-rendered-DisplayMath').getBoundingClientRect()
+      const cursor = document.querySelector('.cm-cursor')?.getBoundingClientRect()
+      return cursor && cursor.height > 0 && cursor.height < block.height &&
+        cursor.top >= block.bottom - 1 && Math.abs(cursor.left - block.left) < 3
+    })
+    await caretBelow()
+    await page.evaluate(() => window.block.focus(0))
+    await equationButton.click()
+    await latex.waitFor()
+    await press('Escape')
+    await latex.waitFor({ state: 'detached' })
+    await caretBelow()
+    await page.keyboard.type('Below')
+    await checkBlock(equation + '\nBelow')
+    await closeBlock()
+
+    const checkEquationArrows = async (above, below) => {
+      assert.equal(await page.evaluate(() => window.block.head()), above)
+      for (const [key, to] of [['ArrowDown', below], ['ArrowUp', above], ['ArrowRight', below], ['ArrowLeft', above]]) {
+        await press(key)
+        assert.ok(await equationButton.evaluate(el => el.classList.contains('cm-selected-block')), key)
+        assert.equal(await page.locator('.cm-cursorLayer').evaluate(el => getComputedStyle(el).visibility), 'hidden')
+        await press(key)
+        assert.equal(await page.evaluate(() => window.block.head()), to, key)
+      }
+    }
+    const between = 'Before\n  ' + equation + '  \nAfter'
+    await startBlock(between, 'bubble')
+    await equationButton.locator('.katex-html').waitFor()
+    assert.equal((await equationButton.boundingBox()).height, (await equationButton.locator('..').boundingBox()).height)
+    await page.evaluate(pos => window.block.focus(pos), 'Before'.length)
+    await checkEquationArrows('Before'.length, between.indexOf('After'))
+    await equationButton.click()
+    await latex.fill('b')
+    await press('Enter')
+    await latex.waitFor({ state: 'detached' })
+    await page.keyboard.type('!')
+    await checkBlock('Before\n  $$\nb\n$$  \n!After')
+    await closeBlock()
+
+    // Create a code block on the blank line immediately above a rendered equation.
+    const followingCode = equation + '\n~~~js\nsecond\n~~~\nAfter'
+    await startBlock('Before\n\n' + followingCode, 'bubble')
+    await page.evaluate(pos => window.block.focus(pos), 'Before\n'.length)
+    await page.keyboard.type('```')
+    const withCode = 'Before\n```\n\n```\n' + followingCode
+    await checkBlock(withCode)
+    await equationButton.locator('.katex-html').waitFor()
+    const emptyCode = withCode.indexOf('\n\n') + 1
+    await checkEquationArrows(emptyCode, withCode.indexOf('second'))
+    await page.keyboard.type('first')
+    const filledCode = 'Before\n```\nfirst\n```\n' + followingCode
+    await checkBlock(filledCode)
+
+    // Cancel and save must both leave the next keystroke inside the code, past its opening fence.
+    await page.evaluate(() => window.block.focus())
+    await equationButton.click()
+    await latex.waitFor()
+    await press('Escape')
+    await latex.waitFor({ state: 'detached' })
+    assert.equal(await page.evaluate(() => window.block.head()), filledCode.indexOf('second'))
+    await equationButton.click()
+    await latex.fill('b')
+    await press('Enter')
+    await latex.waitFor({ state: 'detached' })
+    await page.keyboard.type('new ')
+    await checkBlock('Before\n```\nfirst\n```\n$$\nb\n$$\n~~~js\nnew second\n~~~\nAfter')
     await closeBlock()
 
     for (const markdown of [false, true]) {
@@ -1728,46 +2078,65 @@ async function checkEditor() {
     assert.deepEqual(gridLines, [...Array(4).fill(gridLines[0]), 'none'])
     const selectionInset = el => getComputedStyle(el, '::before').inset
     assert.equal(await cell.nth(2).evaluate(selectionInset), '-1px')
-    const addRow = page.getByRole('button', { name: 'Add row' })
-    const addColumn = page.getByRole('button', { name: 'Add column' })
-    const corners = button => button.evaluate(el => ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft']
-      .map(side => parseFloat(getComputedStyle(el)['border' + side + 'Radius']) > 0))
-    assert.deepEqual(await corners(addRow), [true, true, true, true])
-    assert.deepEqual(await corners(addColumn), [true, true, true, true])
-    const firstCell = await cell.first().boundingBox()
-    const endCell = await cell.last().boundingBox()
-    const columnControl = await addColumn.boundingBox()
-    const rowControl = await addRow.boundingBox()
-    assert.ok(Math.abs(columnControl.y + columnControl.height - endCell.y - endCell.height) <= 1)
-    assert.ok(Math.abs(columnControl.y - firstCell.y) <= 1)
-    assert.ok(Math.abs(rowControl.x - firstCell.x) <= 1)
-    assert.ok(Math.abs(rowControl.x + rowControl.width - endCell.x - endCell.width) <= 1)
-    const borders = button => button.evaluate(el => ['Top','Right','Bottom','Left'].map(side => parseFloat(getComputedStyle(el)['border'+side+'Width'])))
-    assert.deepEqual(await borders(addColumn),[1,1,1,1])
-    assert.deepEqual(await borders(addRow),[1,1,1,1])
-    for (const control of [addRow, addColumn]) {
-      const centered = await control.evaluate(button => {
-        const box = button.getBoundingClientRect()
-        const icon = button.querySelector('svg').getBoundingClientRect()
-        return Math.abs(icon.left + icon.right - box.left - box.right) <= 1 &&
-          Math.abs(icon.top + icon.bottom - box.top - box.bottom) <= 1
+    const tableGrid = page.locator('.md-table-editable')
+    const tableRows = page.locator('.md-table-row')
+    assert.equal(await tableGrid.getAttribute('role'), 'grid')
+    assert.equal(await tableGrid.getAttribute('aria-colcount'), '2')
+    assert.equal(await tableGrid.getByRole('row').count(), 2)
+    assert.equal(await tableGrid.getByRole('columnheader').count(), 2)
+    assert.equal(await tableGrid.getByRole('gridcell').last().getAttribute('aria-colindex'), '2')
+    const plus = page.locator('.md-table-add[data-border]')
+    const selectionBlue = 'rgb(20, 174, 226)'
+    await page.addStyleTag({ content: `.cm-editor { --editor-selection: rgb(16, 66, 92); --editor-caret: ${selectionBlue} }` })
+    const checkPlus = async (label, x, y) => {
+      assert.equal(await plus.count(), 1)
+      assert.equal(await plus.getAttribute('aria-label'), label)
+      const icon = await plus.locator('svg').boundingBox()
+      assert.ok(Math.abs(icon.x + icon.width / 2 - x) <= 0.5 && Math.abs(icon.y + icon.height / 2 - y) <= 0.5,
+        'Center the plus on the divider')
+      const style = await plus.evaluate(button => {
+        const line = getComputedStyle(button, '::before')
+        const icon = getComputedStyle(button.querySelector('svg'))
+        return [line.backgroundColor, Math.min(parseFloat(line.width), parseFloat(line.height)), icon.borderRadius, icon.backgroundColor]
       })
-      assert.ok(centered, 'Center the plus within half a pixel on both axes')
+      assert.deepEqual(style, [selectionBlue, 1, '5px', selectionBlue])
     }
-    const last = await cell.nth(3).boundingBox()
-    assert.ok((await addRow.boundingBox()).y >= last.y + last.height - 1)
-    assert.ok((await addColumn.boundingBox()).x >= last.x + last.width - 1)
+    const gridBox = await tableGrid.boundingBox()
+    const header = await tableRows.first().boundingBox()
+    const split = await cell.first().boundingBox()
+    const right = gridBox.x + gridBox.width
+    const bottom = gridBox.y + gridBox.height
+    assert.equal(gridBox.width, await page.locator('.cm-content').evaluate(el => el.getBoundingClientRect().width))
+    assert.equal(header.width, gridBox.width)
+    const endRow = await tableRows.last().boundingBox()
+    assert.ok(Math.abs(endRow.y + endRow.height - bottom) < 0.5)
+    assert.equal(await plus.count(), 0, 'Editing a cell does not show a control')
+    await page.mouse.move(gridBox.x + 15, header.y + header.height)
+    assert.equal(await plus.count(), 0)
+    await page.mouse.move(gridBox.x - 14, header.y + header.height - 2)
+    await plus.hover()
+    // Page Up can queue a scroll event that arrives after the pointer
+    // has already found a divider at the new scroll offset.
+    await page.locator('.cm-scroller').dispatchEvent('scroll')
+    assert.equal(await plus.count(), 1, 'A delayed scroll event must not dismiss the current divider')
+    await checkPlus('Insert row', gridBox.x, header.y + header.height)
+    await page.mouse.move(split.x + split.width, gridBox.y + 15)
+    assert.equal(await plus.count(), 0)
+    await page.mouse.move(split.x + split.width + 3, gridBox.y - 12)
+    await plus.hover()
+    await checkPlus('Insert column', split.x + split.width, gridBox.y)
+    await page.mouse.move(gridBox.x + 90, gridBox.y + 5)
+    assert.equal(await plus.count(), 0, 'No divider near the pointer')
     await cell.nth(2).click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Select row' }).click()
     await page.getByRole('menu').waitFor({ state: 'hidden' })
     const selected = page.locator('.md-table-cell[aria-selected=true]')
-    await page.addStyleTag({content: '.cm-editor { --editor-selection: rgb(16, 66, 92); --editor-caret: rgb(20, 174, 226) }'})
     const checkSelectionColor = async expectedEdges => {
       assert.equal(await selected.first().evaluate(selectionInset), '-1px')
       assert.deepEqual(await selected.evaluateAll(cells => cells.map(el => {
         const style = getComputedStyle(el, '::before')
         return [style.borderWidth, style.borderColor]
-      })), expectedEdges.map(width => [width, 'rgb(20, 174, 226)']))
+      })), expectedEdges.map(width => [width, selectionBlue]))
       assert.deepEqual(await selected.evaluateAll(cells => cells.map(el => getComputedStyle(el).backgroundColor)),
         ['rgb(16, 66, 92)', 'rgb(16, 66, 92)'])
     }
@@ -1781,10 +2150,14 @@ async function checkEditor() {
     await page.getByRole('menu').waitFor({ state: 'hidden' })
     await page.keyboard.press('Delete')
     await gridCheck(edited.replace('Column', '').replace('Value edited', ''))
-    await addColumn.click()
+    await page.mouse.move(right - 5, gridBox.y + 3)
+    await checkPlus('Add column', right, gridBox.y)
+    await plus.click()
     assert.equal(await cell.count(), 6)
     await page.keyboard.type('Status')
-    await addRow.click()
+    await page.mouse.move(gridBox.x + 4, bottom - 2)
+    await checkPlus('Add row', gridBox.x, bottom)
+    await plus.click()
     await page.keyboard.type('Last')
     await page.keyboard.press('Tab')
     await page.keyboard.type('Done')
@@ -1855,6 +2228,45 @@ async function checkEditor() {
     await gridCheck(grid)
     await page.evaluate(() => window.grid.close())
 
+    // Typing over a rectangle edits only the active value. A backslash
+    // touching a compact divider must not turn it into a literal pipe.
+    const compactGrid = '|A|B|\n|-|-|\n|C|D|'
+    await page.evaluate(value => { window.grid = window.documentFixture(value) }, compactGrid)
+    await cell.first().click()
+    await cell.last().click({ modifiers: ['Shift'] })
+    assert.equal(await selected.count(), 4)
+    await page.keyboard.type('\\')
+    await gridCheck(compactGrid.replace('D|', '\\ |'))
+    assert.equal(await cell.count(), 4)
+    await page.evaluate(() => window.grid.undo())
+    await gridCheck(compactGrid)
+    await page.evaluate(() => window.grid.close())
+
+    // Each table operation gets an undo step, even within Yjs's typing window.
+    for (const action of ['append', 'clear', 'paste']) {
+      await page.evaluate(value => { window.grid = window.documentFixture(value) }, grid)
+      await cell.last().click()
+      await page.keyboard.press('End')
+      await page.keyboard.type('!')
+      const typed = grid.replace('Value | Value', 'Value | Value!')
+      if (action === 'append') {
+        await page.keyboard.press('Tab')
+        await gridCheck(typed + '\n|  |  |')
+      } else if (action === 'clear') {
+        await cell.nth(2).click({ modifiers: ['Shift'] })
+        await page.keyboard.press('Delete')
+        await gridCheck(grid.replace('| Value | Value |', '|  |  |'))
+      } else {
+        await transfer('paste', 'A\tB')
+        await gridCheck('| Column | Column |  |\n| --- | --- | --- |\n| Value | A | B |')
+      }
+      await page.keyboard.press('ControlOrMeta+z')
+      await gridCheck(typed)
+      await page.keyboard.press('ControlOrMeta+z')
+      await gridCheck(grid)
+      await page.evaluate(() => window.grid.close())
+    }
+
     const keyboardGrid = 'A | B\n--- | ---\nx | y'
     await page.evaluate(value => { window.grid = window.documentFixture(value, 'bubble') }, keyboardGrid)
     await cell.nth(2).click()
@@ -1902,27 +2314,557 @@ async function checkEditor() {
     assert.deepEqual(await page.evaluate(() => window.grid.read()), [grid + '\nx', grid + '\nx'])
     await page.evaluate(() => window.grid.close())
 
+    // Clicking beyond the final row can put the caret after the hidden pipe.
+    const bareGrid = 'A | B\n--- | ---\nX | Y'
+    for (const [finalTable, inside] of [[grid, grid.replace('Value | Value', 'Value | Value123')], [bareGrid, bareGrid + '123']]) {
+      await page.evaluate(value => { window.grid = window.documentFixture(value) }, finalTable)
+      const finalGrid = await tableGrid.boundingBox()
+      await page.mouse.click(finalGrid.x + 50, finalGrid.y + finalGrid.height + 6)
+      await gridCheck(finalTable)
+      await page.keyboard.type('Next')
+      await gridCheck(finalTable + '\n\nNext')
+      await page.evaluate(() => window.grid.undo())
+      await gridCheck(finalTable)
+      await cell.last().click()
+      await page.keyboard.press('End')
+      await page.keyboard.press('ArrowRight')
+      const outside = page.locator('.md-table-after')
+      await outside.waitFor()
+      assert.equal((await outside.boundingBox()).height, finalGrid.height)
+      await page.keyboard.press('Backspace')
+      assert.equal(await page.locator('.md-table-selected').count(), 1)
+      await page.keyboard.press('Escape')
+      assert.equal(await outside.count(), 1)
+      await page.keyboard.press('ControlOrMeta+e')
+      await page.keyboard.type('Next')
+      await gridCheck(finalTable + '\n\n`Next`')
+      await page.evaluate(() => window.grid.undo())
+      await gridCheck(finalTable + '\n\n``')
+      await page.evaluate(() => window.grid.undo())
+      await gridCheck(finalTable)
+      await cell.last().click()
+      for (const key of ['End', 'ArrowRight', 'ArrowLeft']) await page.keyboard.press(key)
+      assert.equal(await outside.count(), 0)
+      await page.keyboard.type('123')
+      await gridCheck(inside)
+      await page.evaluate(() => window.grid.close())
+    }
+
+    const followed = grid + '\n\nAfter'
+    await page.evaluate(value => { window.grid = window.documentFixture(value) }, followed)
+    const afterTable = page.locator('.cm-line').last()
+    for (const keys of [['Backspace'], ['Shift+ArrowLeft', 'Backspace'], ['ArrowLeft', 'Delete']]) {
+      await afterTable.click()
+      await page.keyboard.press('Home')
+      for (const key of keys) await page.keyboard.press(key)
+      await gridCheck(followed)
+    }
+    await afterTable.click()
+    await page.keyboard.press('Home')
+    // The paragraph, the blank line and the last cell are three distinct stops.
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.type('Next')
+    await gridCheck(grid + '\n\nNext\nAfter')
+    await page.evaluate(() => window.grid.undo())
+    await gridCheck(followed)
+    await afterTable.click()
+    for (const key of ['Home', 'ArrowLeft', 'ArrowLeft']) await page.keyboard.press(key)
+    await page.keyboard.type('Next')
+    await gridCheck(followed.replace('Value | Value', 'Value | ValueNext'))
+    await page.evaluate(() => window.grid.undo())
+    await gridCheck(followed)
+    await page.evaluate(() => window.grid.close())
+
+    const surrounded = 'Before\n\n' + grid + '\n\nAfter'
+    const removed = 'Before\n\nAfter'
+    const wholeTable = page.locator('.md-table-selected')
+    const checkWholeTable = async () => {
+      assert.equal(await wholeTable.count(), 1)
+      assert.equal(await wholeTable.evaluate(el => getComputedStyle(el).outlineColor), selectionBlue)
+      assert.equal(await page.locator('.cm-editorBubbleMenu').count(), 0)
+      assert.equal(await selected.count(), 0, 'Table selection is distinct from selecting every cell')
+    }
+    const focusGrid = (text, anchor = 0) => page.evaluate(([doc, pos]) => {
+      window.grid = window.documentFixture(doc)
+      window.grid.focus(pos)
+    }, [text, anchor])
+
+    // The peer types before receiving the local structural edit. Deliver its
+    // update afterwards so the test exercises a real concurrent Yjs merge.
+    const concurrent = grid + '\n| Last | Task |'
+    for (const [action, expected] of [
+      ['Insert row above', concurrent.replace('| Value', '|  |  |\n| Value')],
+      ['Insert column left', '|  | Column | Column |\n| --- | --- | --- |\n|  | Value | Value |\n|  | Last | Task |'],
+    ]) {
+      await focusGrid(concurrent)
+      await page.evaluate(pos => { window.deliver = window.grid.peerChange(pos, pos, 'zz') }, concurrent.indexOf('Task') + 2)
+      await cell.nth(2).click({ button: 'right' })
+      await page.getByRole('menuitem', { name: action, exact: true }).click()
+      await gridCheck(expected)
+      await page.evaluate(() => window.deliver())
+      await gridCheck(expected.replace('Task', 'Tazzsk'))
+      await page.evaluate(() => window.grid.undo())
+      await gridCheck(concurrent.replace('Task', 'Tazzsk'))
+      await page.evaluate(() => window.grid.close())
+    }
+
+    await focusGrid(concurrent)
+    await page.evaluate(() => window.grid.jumpToLine(3))
+    await page.keyboard.type('x')
+    await gridCheck(concurrent.replace('Value', 'xValue'))
+    await page.evaluate(() => window.grid.close())
+
+    for (const value of ['**hi**', ' **hi** ']) {
+      const src = compactGrid.replace('C', value)
+      await focusGrid(src, src.indexOf('hi') + 1)
+      await page.keyboard.press('Shift+ArrowRight')
+      await page.keyboard.press('Shift+ArrowRight')
+      assert.equal(await selected.count(), 2)
+      await page.keyboard.press('Backspace')
+      await gridCheck(src.replace('**hi**', '').replace('D', ''))
+      await page.evaluate(() => window.grid.close())
+    }
+
+    await focusGrid(compactGrid, 1)
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.press('ControlOrMeta+a')
+    await checkWholeTable()
+    await cell.first().click({ modifiers: ['Shift'], position: { x: 80, y: 12 } })
+    await page.keyboard.press('Backspace')
+    await gridCheck(compactGrid.replace('A', ''))
+    await page.evaluate(() => window.grid.close())
+
+    // Extending back into the final row must not select the closing pipe
+    // or the hidden rule of a header-only table.
+    for (const [text, value, key] of [
+      [compactGrid, 'D', 'Shift+ArrowLeft'],
+      ['| A | B |\n| --- | --- |', 'B', 'Shift+ArrowUp'],
+    ]) {
+      await focusGrid(text, text.indexOf(value) + 1)
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press(key)
+      await page.keyboard.type('q')
+      await gridCheck(text.replace(value, 'q'))
+      await page.evaluate(() => window.grid.undo())
+      await gridCheck(text)
+      await page.evaluate(() => window.grid.close())
+    }
+
+    // Starting an IME composition can delete a multiline selection before
+    // inserting its first character. A single Backspace only arms removal.
+    await focusGrid(compactGrid, compactGrid.indexOf('D') + 1)
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Backspace')
+    await checkWholeTable()
+    await page.keyboard.insertText('你好')
+    await gridCheck(compactGrid + '\n\n你好')
+    await page.evaluate(() => window.grid.undo())
+    await gridCheck(compactGrid)
+    await page.evaluate(() => window.grid.close())
+
+    // Outside and inside share the same offset at the end of an unpiped grid.
+    for (const pending of [false, true]) {
+      const source = 'A | B\n--- | ---\nx | y'
+      await focusGrid(source, source.length)
+      await page.keyboard.press('ArrowDown')
+      if (pending) {
+        await page.keyboard.press('Backspace')
+        await checkWholeTable()
+      }
+      await page.evaluate(at => window.grid.replaceFromPeer(at, at, 'es'), source.length)
+      assert.equal(await wholeTable.count(), 0)
+      assert.equal(await page.locator('.md-table-below').count(), 1)
+      await page.keyboard.type('Next')
+      await gridCheck(source + 'es\n\nNext')
+      await page.evaluate(() => window.grid.undo())
+      await gridCheck(source + 'es')
+      await page.evaluate(() => window.grid.close())
+    }
+
+    // The browser can hit a row control, padding or a concealed pipe instead of a value.
+    const wideGrid = '| Step |  | Owner | When |\n| --- | --- | --- | --- |\n| Draft |  | Author | Monday |\n|  |  |  |  |\n| Publish |  | Author | Friday |'
+    for (const table of [wideGrid, bareGrid, '|  |  |\n| --- | --- |']) {
+      const text = 'Before\n\n' + table + '\n\nAfter'
+      const start = text.indexOf(table)
+      const end = start + table.length
+      const first = start + (table.startsWith('|') ? 2 : 0)
+      const last = table === wideGrid ? text.indexOf('Publish') : table === bareGrid ? text.indexOf('X') : first
+      const lastEnd = table === wideGrid ? text.indexOf('Friday') + 6 : table === bareGrid ? end : first + 3
+      for (const [key, from, to] of [['ArrowDown', start - 1, first], ['ArrowUp', end + 1, last], ['ArrowLeft', end + 1, lastEnd]]) {
+        await focusGrid(text, from)
+        await page.keyboard.press(key)
+        assert.equal(await page.evaluate(() => window.grid.head()), to)
+        assert.equal(await page.locator('.md-cell-active').count(), 1)
+        assert.equal(await page.locator('.md-table-after').count(), 0)
+        await page.keyboard.type('q')
+        await gridCheck(text.slice(0, to) + 'q' + text.slice(to))
+        await page.evaluate(() => window.grid.undo())
+        await gridCheck(text)
+        await page.evaluate(() => window.grid.close())
+      }
+      await page.evaluate(value => { window.grid = window.documentFixture(value) }, text)
+      for (const [key, to] of [['ArrowUp', start - 1], ['ArrowDown', end + 1]]) {
+        await cell.first().click()
+        await page.keyboard.press('ControlOrMeta+a')
+        await page.keyboard.press('ControlOrMeta+a')
+        await checkWholeTable()
+        await page.keyboard.press(key)
+        assert.equal(await wholeTable.count(), 0)
+        assert.equal(await page.evaluate(() => window.grid.head()), to)
+        await gridCheck(text)
+      }
+      await cell.first().click()
+      await cell.last().click({ modifiers: ['Shift'] })
+      await page.keyboard.press('ArrowDown')
+      assert.equal(await page.evaluate(() => window.grid.head()), end + 1)
+      await page.keyboard.type('Next')
+      await gridCheck('Before\n\n' + table + '\n\nNext\nAfter')
+      await page.evaluate(() => window.grid.close())
+    }
+    // No following line exists. Leaving the grid must not itself change the note.
+    await page.evaluate(value => { window.grid = window.documentFixture(value) }, bareGrid)
+    await cell.first().click()
+    for (const key of ['ControlOrMeta+a', 'ControlOrMeta+a', 'ArrowDown', 'ArrowDown', 'Backspace', 'Escape']) {
+      await page.keyboard.press(key)
+    }
+    await gridCheck(bareGrid)
+    assert.equal(await page.locator('.md-table-after').evaluate(el => {
+      const caret = getComputedStyle(el, '::after')
+      return parseFloat(caret.top) >= el.offsetHeight && parseFloat(caret.left) === 0
+    }), true)
+    await page.keyboard.type('Next')
+    await gridCheck(bareGrid + '\n\nNext')
+    await page.evaluate(() => window.grid.close())
+
+    const finalGridText = 'Before\n\n' + bareGrid
+    for (const [key, suffix] of [['/', '\n\n/'], ['Enter', '\n'], ['Shift+Enter', '\n']]) {
+      await focusGrid(finalGridText, finalGridText.length)
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('Backspace')
+      await checkWholeTable()
+      await page.keyboard.press(key)
+      await gridCheck(finalGridText + suffix)
+      await page.evaluate(() => window.grid.undo())
+      await gridCheck(finalGridText)
+      await page.evaluate(() => window.grid.close())
+    }
+    // Inside and outside an unpiped last cell can share a document offset.
+    await focusGrid(finalGridText, finalGridText.length)
+    await page.keyboard.press('ArrowDown')
+    await cell.last().click()
+    await page.keyboard.type('q')
+    await gridCheck(finalGridText + 'q')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.type('All')
+    await gridCheck('All')
+    await page.evaluate(() => window.grid.close())
+
+    for (const value of ['a\\|b', '**a\\|b**']) {
+      const doc = grid.replace('Value', value)
+      const pipe = doc.indexOf('\\')
+      await focusGrid(doc, pipe)
+      await page.keyboard.press('ArrowRight')
+      assert.equal(await page.evaluate(() => window.grid.head()), pipe + 2)
+      await page.keyboard.press('Backspace')
+      await gridCheck(doc.replace('\\|', ''))
+      await page.evaluate(() => window.grid.close())
+    }
+
+    const pdf = '[A (1).pdf](A%20%281%29.pdf)'
+    const properties = '---\nstatus: Draft\n---\n'
+    for (const [doc, target, below, expected] of [
+      [wideGrid, page.locator('.md-table-row').nth(1), false, pdf + '\n\n' + wideGrid],
+      [wideGrid, page.locator('.md-table-row').nth(2), true, wideGrid + '\n\n' + pdf],
+      [properties + 'Body', page.locator('.cm-properties'), true, properties + pdf + '\nBody'],
+    ]) {
+      await page.evaluate(value => { window.grid = window.documentFixture(value, 'drop') }, doc)
+      const error = await target.evaluate((row, below) => {
+        const dataTransfer = new DataTransfer()
+        dataTransfer.setData('application/x-classy-file', 'b')
+        const rect = row.getBoundingClientRect()
+        const edge = row.closest('.md-table-editable, .cm-properties').getBoundingClientRect()[below ? 'bottom' : 'top']
+        const fire = type => row.dispatchEvent(new DragEvent(type, {
+          bubbles: true, cancelable: true, clientX: rect.left + 20, clientY: rect.top + rect.height / 2, dataTransfer,
+        }))
+        fire('dragover')
+        const line = document.querySelector('.cm-file-drop-line').getBoundingClientRect()
+        fire('drop')
+        return Math.abs(line.top + 1 - edge)
+      }, below)
+      assert.ok(error <= 2, 'File drop indicator must follow the outside block edge')
+      await gridCheck(expected)
+      await page.evaluate(() => window.grid.close())
+    }
+
+    const withProperties = properties + wideGrid
+    await focusGrid(withProperties, withProperties.indexOf('Step'))
+    await page.locator('.cm-property-title').waitFor()
+    for (const [key, index] of [['Tab', 1], ['Shift+Tab', 0]]) {
+      await page.keyboard.press(key)
+      assert.equal(await cell.nth(index).evaluate(el =>
+        el.classList.contains('md-cell-active') && document.activeElement.matches('.cm-content')), true)
+    }
+    await page.keyboard.press('ArrowUp')
+    assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'status')
+    await page.keyboard.press('ArrowDown')
+    assert.equal(await page.evaluate(() => window.grid.head()), withProperties.indexOf('Step') + 4)
+    for (const key of ['ControlOrMeta+a', 'ControlOrMeta+a', 'ArrowUp']) await page.keyboard.press(key)
+    assert.equal(await page.evaluate(() => window.grid.head()), withProperties.indexOf('Step'))
+    for (const key of ['ControlOrMeta+a', 'ControlOrMeta+a', 'Delete']) await page.keyboard.press(key)
+    await gridCheck('---\nstatus: Draft\n---\n')
+    await page.evaluate(() => window.grid.undo())
+    await gridCheck(withProperties)
+    await page.evaluate(() => window.grid.close())
+
+    const afterFence = '~~~\nCode\n~~~\n' + wideGrid
+    await focusGrid(afterFence, afterFence.indexOf('Code'))
+    await page.keyboard.press('ArrowDown')
+    assert.equal(await page.evaluate(() => window.grid.head()), afterFence.indexOf('Step'))
+    await page.keyboard.type('q')
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await page.keyboard.type('Next')
+    const withEdit = afterFence.replace('Step', 'qStep')
+    await gridCheck(withEdit + '\n\nNext')
+    for (const expected of [withEdit + '\n\n', withEdit, afterFence]) {
+      await page.evaluate(() => window.grid.undo())
+      await gridCheck(expected)
+    }
+    await page.evaluate(() => window.grid.close())
+
+    for (const [suffix, keys] of [['\n# Title', ['ArrowLeft']], ['\n***\nTitle', ['ArrowUp', 'ArrowUp']]]) {
+      const doc = grid + suffix
+      await focusGrid(doc, doc.indexOf('Title'))
+      for (const key of keys) await page.keyboard.press(key)
+      assert.equal(await page.evaluate(() => window.grid.head()), grid.lastIndexOf('Value') + 5)
+      await page.keyboard.type('q')
+      await gridCheck(doc.replace('Value | Value', 'Value | Valueq'))
+      await page.evaluate(() => window.grid.close())
+    }
+    for (const block of [wideGrid, '***']) {
+      const doc = 'Text that wraps. '.repeat(30) + '\n' + block
+      await focusGrid(doc)
+      await page.keyboard.press('ArrowDown')
+      assert.equal(await page.evaluate(() => window.grid.line()), 1)
+      assert.ok(await page.evaluate(() => window.grid.head()) > 0)
+      await page.evaluate(() => window.grid.close())
+    }
+
+    // Other Visual key handlers can also move from the previous line into a table.
+    const imageLine = 'Before\r\n![Logo](assets/Logo.png)\r\n' + grid
+    await page.evaluate(doc => {
+      window.grid = window.documentFixture(doc, 'files')
+      window.grid.focus('Before'.length)
+    }, imageLine)
+    await page.keyboard.press('ArrowRight')
+    assert.equal(await page.locator('.cm-image-embed[aria-pressed=true]').count(), 1)
+    await page.keyboard.press('ArrowDown')
+    assert.equal(await page.evaluate(() => window.grid.head()), imageLine.indexOf('Column'))
+    await page.evaluate(() => window.grid.close())
+
+    for (const line of ['**hi**', '[hi](url)', '![Logo](assets/Logo.png)']) {
+      const text = line + '\n' + grid
+      await page.evaluate(([doc, pos]) => {
+        window.grid = window.documentFixture(doc, 'files')
+        window.grid.focus(pos)
+      }, [text, line.includes('hi') ? line.indexOf('hi') + 2 : line.length])
+      await page.keyboard.press('ArrowRight')
+      assert.equal(await page.evaluate(() => window.grid.head()), text.indexOf('Column'))
+      await page.keyboard.type('q')
+      await gridCheck(text.replace('Column', 'qColumn'))
+      await page.evaluate(() => window.grid.close())
+    }
+    await page.evaluate(value => {
+      window.grid = window.documentFixture('Before\n\n---\n' + value)
+      window.grid.focus('Before\n'.length)
+    }, grid)
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowRight')
+    assert.equal(await page.evaluate(() => window.grid.head()), 'Before\n\n---\n| '.length)
+    await page.evaluate(() => window.grid.close())
+    const formatted = 'Before\n\n| **A** | B |\n| --- | --- |\n| X | **Y** |'
+    await page.evaluate(doc => {
+      window.grid = window.documentFixture(doc)
+      window.grid.focus(doc.indexOf('A'))
+    }, formatted)
+    await page.keyboard.press('ArrowLeft')
+    assert.equal(await page.evaluate(() => window.grid.head()), 'Before\n'.length)
+    await page.evaluate(pos => window.grid.focus(pos), formatted.indexOf('Y') + 1)
+    await page.keyboard.press('ArrowRight')
+    assert.equal(await page.locator('.md-table-after').count(), 1)
+    await page.keyboard.type('Below')
+    await gridCheck(formatted + '\n\nBelow')
+    await page.evaluate(() => window.grid.close())
+
+    // Move from a real blank line, not a click which already clamps to the cell.
+    for (const table of [grid, grid.split('\n').slice(0, 2).join('\n'), bareGrid]) {
+      const text = 'Before\n\n' + table + '\n\nAfter'
+      await page.evaluate(value => { window.grid = window.documentFixture(value) }, text)
+      await page.locator('.cm-line').first().click()
+      for (const key of ['End', 'ArrowRight', 'ArrowRight']) await page.keyboard.press(key)
+      const title = table === bareGrid ? 'A' : 'Column'
+      assert.equal(await page.evaluate(() => window.grid.head()), text.indexOf(title))
+      await page.keyboard.type('q')
+      await gridCheck(text.replace(title, 'q' + title))
+      await page.keyboard.down('ControlOrMeta')
+      for (let i = 0; i < 3; i++) await page.keyboard.down('a')
+      await page.keyboard.up('a')
+      await page.keyboard.up('ControlOrMeta')
+      assert.equal(await wholeTable.count(), 0)
+      assert.equal(await page.evaluate(() => window.getSelection().toString().trim()), 'q' + title)
+      await page.keyboard.type('New')
+      await gridCheck(text.replace(title, 'New'))
+      await page.evaluate(() => window.grid.close())
+    }
+    await page.evaluate(value => { window.grid = window.documentFixture(value) }, surrounded)
+    await cell.first().click()
+    await cell.last().click({ modifiers: ['Shift'] })
+    await page.keyboard.press('ControlOrMeta+a')
+    await checkWholeTable()
+    await page.keyboard.press('Escape')
+    await cell.last().click({ clickCount: 3 })
+    await page.keyboard.press('ControlOrMeta+a')
+    await checkWholeTable()
+    await page.keyboard.press('Escape')
+    await afterTable.click()
+    for (const key of ['Home', 'ArrowLeft', 'ArrowLeft', 'ControlOrMeta+a']) await page.keyboard.press(key)
+    await page.keyboard.type('Last')
+    await gridCheck(surrounded.replace('Value | Value', 'Value | Last'))
+    await page.evaluate(() => window.grid.close())
+    await page.evaluate(value => { window.grid = window.documentFixture(value, 'bubble') }, surrounded)
+    await cell.first().click()
+    await page.keyboard.press('ControlOrMeta+a')
+    assert.equal(await wholeTable.count(), 0)
+    await page.keyboard.press('ControlOrMeta+a')
+    await checkWholeTable()
+    await page.keyboard.press('Escape')
+    await gridCheck(surrounded)
+    assert.equal(await wholeTable.count(), 0)
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.press('Delete')
+    await gridCheck(removed)
+    await page.keyboard.press('ControlOrMeta+z')
+    await gridCheck(surrounded)
+
+    await afterTable.click()
+    await page.keyboard.press('Home')
+    await page.keyboard.down('Backspace')
+    await page.keyboard.down('Backspace')
+    await page.keyboard.up('Backspace')
+    await gridCheck(surrounded)
+    await checkWholeTable()
+    await page.keyboard.press('Escape')
+    assert.equal(await page.evaluate(() => window.grid.head()), surrounded.indexOf('After'))
+    await page.keyboard.press('Backspace')
+    await page.keyboard.type('New ')
+    await gridCheck(surrounded.replace('After', 'New After'))
+    await page.keyboard.press('ControlOrMeta+z')
+    await gridCheck(surrounded)
+    await afterTable.click()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Backspace')
+    await gridCheck(removed)
+    await page.keyboard.press('ControlOrMeta+z')
+    await gridCheck(surrounded)
+    await cell.first().click({ button: 'right' })
+    const deleteTable = page.getByRole('menuitem', { name: 'Delete table', exact: true })
+    await deleteTable.click()
+    await page.getByRole('menu').waitFor({ state: 'hidden' })
+    await gridCheck(removed)
+    await page.keyboard.press('ControlOrMeta+z')
+    await gridCheck(surrounded)
+    // An edit from a peer cancels the pending deletion, both on the keyboard
+    // and in a menu that still points at the old document.
+    await afterTable.click()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Backspace')
+    await checkWholeTable()
+    await page.evaluate(pos => window.grid.replaceFromPeer(pos, pos, 'New '), surrounded.indexOf('Value'))
+    assert.equal(await wholeTable.count(), 0)
+    await gridCheck(surrounded.replace('Value', 'New Value'))
+    await cell.last().click({ button: 'right' })
+    await deleteTable.waitFor()
+    await page.evaluate(() => window.grid.replaceFromPeer(0, 0, 'More '))
+    await deleteTable.click()
+    await page.getByRole('menu').waitFor({ state: 'hidden' })
+    await gridCheck('More ' + surrounded.replace('Value', 'New Value'))
+    await page.evaluate(() => window.grid.close())
+
+    await page.evaluate(value => { window.grid = window.documentFixture(value) }, surrounded)
+    await cell.first().click()
+    await cell.last().click({ modifiers: ['Shift'] })
+    assert.equal(await selected.count(), 4)
+    await page.keyboard.press('Delete')
+    await gridCheck('Before\n\n|  |  |\n| --- | --- |\n|  |  |\n\nAfter')
+    await cell.last().click()
+    await page.keyboard.press('ControlOrMeta+a')
+    assert.equal(await wholeTable.count(), 0)
+    await page.keyboard.press('ControlOrMeta+a')
+    await checkWholeTable()
+    await page.keyboard.press('ControlOrMeta+a')
+    assert.equal(await wholeTable.count(), 0)
+    assert.equal(await page.evaluate(() => window.grid.head() === window.grid.read()[0].length), true)
+    await page.evaluate(() => window.grid.close())
+
     const windowsGrid = grid.replaceAll('\n', '\r\n') + '\r\n\r\nAfter'
     await page.evaluate(value => { window.grid = window.documentFixture(value) }, windowsGrid)
     await page.locator('.cm-line').filter({ hasText: 'After' }).click()
-    const opacity = button => button.evaluate(el => getComputedStyle(el).opacity)
-    assert.equal(await opacity(addRow), '0')
-    const cellBox = await cell.last().boundingBox()
-    const right = cellBox.x + cellBox.width
-    const bottom = cellBox.y + cellBox.height + 1 // row bottom border
-    assert.equal(Math.round((await addColumn.boundingBox()).x - right), 6)
-    assert.equal(Math.round((await addRow.boundingBox()).y - bottom), 6)
-    for (const [button, x, y] of [[addColumn, right + 3, bottom - 12], [addRow, right - 12, bottom + 3]]) {
-      await cell.last().hover()
-      await page.mouse.move(x, y)
-      assert.equal(await opacity(button), '1')
-      await button.hover()
-      assert.equal(await opacity(button), '1')
-    }
+    const gridHeader = await tableRows.first().boundingBox()
+    await page.mouse.move(gridHeader.x + 2, gridHeader.y + gridHeader.height - 2)
+    await plus.click()
+    await gridCheck(windowsGrid.replace('| Value', '|  |  |\r\n| Value'))
+    await page.evaluate(() => window.grid.undo())
+    await gridCheck(windowsGrid)
+    const columnEnd = await cell.first().boundingBox()
+    await page.mouse.move(columnEnd.x + columnEnd.width, gridHeader.y)
+    await plus.click()
+    await gridCheck('| Column |  | Column |\r\n| --- | --- | --- |\r\n| Value |  | Value |\r\n\r\nAfter')
+    await page.evaluate(() => window.grid.undo())
+    await gridCheck(windowsGrid)
+    await page.mouse.move(gridHeader.x, gridHeader.y)
+    await plus.click()
+    await gridCheck('|  | Column | Column |\r\n| --- | --- | --- |\r\n|  | Value | Value |\r\n\r\nAfter')
+    await page.evaluate(() => window.grid.undo())
+    await gridCheck(windowsGrid)
+    // Keyboard users can still append directly without tabbing through every divider.
+    await tableGrid.getByRole('button', { name: 'Add row' }).focus()
+    await page.keyboard.press('Space')
+    await gridCheck(windowsGrid.replace('\r\n\r\nAfter', '\r\n|  |  |\r\n\r\nAfter'))
+    await page.evaluate(() => window.grid.undo())
+    await gridCheck(windowsGrid)
     await cell.nth(3).click()
     await page.keyboard.press('Enter')
     await page.keyboard.type('New')
     await gridCheck(windowsGrid.replace('\r\n\r\nAfter', '\r\n|  | New |\r\n\r\nAfter'))
+    await page.evaluate(() => window.grid.close())
+
+    const pair = grid + '\n\n' + grid
+    await page.evaluate(value => { window.grid = window.documentFixture(value) }, pair)
+    const second = await tableGrid.last().boundingBox()
+    const tap = () => tableRows.last().dispatchEvent('pointerdown', {
+      pointerType: 'touch', isPrimary: true, clientX: second.x + 3, clientY: second.y + second.height - 2,
+    })
+    await tap()
+    await gridCheck(pair)
+    const narrower = await page.addStyleTag({ content: '.md-table-editable { width: calc(100% - 16px) }' })
+    await page.waitForFunction(width => {
+      const button = document.querySelector('.md-table-add[data-border]')
+      return button && Math.abs(parseFloat(getComputedStyle(button, '::before').width) - width) < 0.5
+    }, second.width - 16)
+    await plus.click()
+    await gridCheck(pair + '\n|  |  |')
+    await narrower.evaluate(el => el.remove())
+    await page.evaluate(() => window.grid.undo())
+    await tap()
+    await page.locator('body').dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true })
+    assert.equal(await plus.count(), 0, 'Tapping outside the editor dismisses the plus')
+    await tap()
+    assert.equal(await plus.count(), 1)
+    await page.evaluate(() => window.grid.replaceFromPeer(0, 0, 'Remote\n\n'))
+    assert.equal(await plus.count(), 0, 'Do not keep an insertion target across peer edits')
+    await gridCheck('Remote\n\n' + pair)
     await page.evaluate(() => window.grid.close())
 
     const rows = Array.from({ length: 500 }, (_, i) => '| Row ' + (i + 1) + ' | Value |')
@@ -1933,6 +2875,7 @@ async function checkEditor() {
     }, table)
     await page.locator('.md-table-row').last().waitFor()
     assert.ok(await page.locator('.md-table-row').count() < rows.length)
+    assert.equal(await tableGrid.getAttribute('aria-rowcount'), '501')
     await page.keyboard.press('ArrowUp')
     await page.keyboard.press('ArrowUp')
     assert.equal(await page.evaluate(() => window.table.line()), 502)
@@ -1947,6 +2890,21 @@ async function checkEditor() {
     const changedRow = rows[middle - 3]
     const expected = table.replace(changedRow, changedRow.replace(column ? 'Value' : 'Row', 'changed $&'))
     assert.deepEqual(await page.evaluate(() => window.table.read()), [expected, expected])
+    const editedRow = tableRows.filter({ hasText: 'changed ' })
+    await editedRow.hover()
+    const inView = await editedRow.boundingBox()
+    assert.equal(await editedRow.getAttribute('aria-rowindex'), String(middle - 1))
+    await page.mouse.move(inView.x + 2, inView.y + inView.height - 2)
+    assert.equal(await plus.count(), 1)
+    await page.locator('.cm-scroller').evaluate(el => { el.scrollTop -= 12 })
+    await plus.waitFor({ state: 'detached' })
+    const scrolledRow = await editedRow.boundingBox()
+    await page.mouse.move(scrolledRow.x + 2, scrolledRow.y + scrolledRow.height - 2)
+    await plus.click()
+    const withRow = expected.replace(/^.*changed .*$/m, '$&\n|  |  |')
+    assert.deepEqual(await page.evaluate(() => window.table.read()), [withRow, withRow])
+    assert.equal(await tableGrid.getAttribute('aria-rowcount'), '502')
+    assert.equal(await tableGrid.getByRole('gridcell', { name: 'Empty' }).count(), 2)
     await page.evaluate(() => window.table.close())
     assert.deepEqual(errors, [])
   } finally {

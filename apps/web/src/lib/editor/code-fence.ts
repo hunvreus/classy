@@ -1,8 +1,10 @@
+import { lineEnd } from './line-endings'
+import { insertMathBlock } from './math'
 import { shortcuts } from './shortcuts'
-import { canEdit } from '@/lib/editor/helpers'
+import { adjacentLine, canEdit, fenceMark, visualMode } from './helpers'
 import { LanguageDescription, syntaxTree } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
-import { EditorSelection, EditorState, Facet, Prec } from '@codemirror/state'
+import { EditorSelection, EditorState, Prec } from '@codemirror/state'
 import { EditorView, keymap, WidgetType } from '@codemirror/view'
 import { ChevronDown } from '@/components/icons'
 import { editorIcon } from './icon'
@@ -15,40 +17,29 @@ function openingFence(state: EditorState, at: number) {
   return node.name === 'FencedCode' && node.from === at - 3 ? node : null
 }
 
-export const visualFences = Facet.define<boolean, boolean>({ combine: values => values.includes(true) })
-
-function fenceMark(state: EditorState, pos: number) {
-  const line = state.doc.lineAt(pos)
-  const offset = line.text.search(/`{3,}|~{3,}/)
-  if (offset < 0) return null
-  const mark = syntaxTree(state).resolve(line.from + offset, 1)
-  return mark.name === 'CodeMark' && mark.parent?.name === 'FencedCode' ? mark : null
-}
-
 // Fence lines provide padding in Visual. Skip them even when CodeMirror lands
 // exactly at the edge of a replacement, where atomic ranges allow a caret.
 export const visualFenceNavigation = EditorState.transactionFilter.of(tr => {
   if (tr.docChanged || !tr.selection || tr.selection.ranges.length !== 1) return tr
   const { main } = tr.selection
   const state = tr.startState
-  if (!main.empty || !fenceMark(state, main.head)) return tr
+  if (!main.empty) return tr
+  const fence = state.doc.lineAt(main.head)
+  if (!fenceMark(state, fence)) return tr
 
   const previous = state.selection.main.head
-  const direction = main.head < previous ? -1 : 1
-  const number = state.doc.lineAt(main.head).number
+  const forward = main.head >= previous
   // At a document boundary, clamp to the nearest visible line inside the block.
-  for (const step of [direction, -direction]) {
-    for (let n = number + step; n >= 1 && n <= state.doc.lines; n += step) {
-      const line = state.doc.line(n)
-      if (fenceMark(state, line.from)) continue
-      const end = line.to - Number(line.text.endsWith('\r'))
-      let head = step > 0 ? line.from : end
-      if (step === direction && main.goalColumn != null) {
-        head = Math.min(line.from + previous - state.doc.lineAt(previous).from, end)
-      }
-      const selection = EditorSelection.cursor(head, 0, undefined, main.goalColumn)
-      return [tr, { selection, sequential: true }]
+  for (const direction of [forward, !forward]) {
+    const line = adjacentLine(state, fence, direction)
+    if (!line) continue
+    const end = lineEnd(line)
+    let head = direction ? line.from : end
+    if (direction === forward && main.goalColumn != null) {
+      head = Math.min(line.from + previous - state.doc.lineAt(previous).from, end)
     }
+    const selection = EditorSelection.cursor(head, 0, undefined, main.goalColumn)
+    return [tr, { selection, sequential: true }]
   }
   return tr
 })
@@ -60,7 +51,7 @@ function editFence(view: EditorView, key: 'Backspace' | 'Delete' | 'Enter' | 'Mo
   if (!canEdit(state) || !main.empty || ranges.length !== 1) return false
   const { doc } = state
   const line = doc.lineAt(main.head)
-  const end = line.to - Number(line.text.endsWith('\r'))
+  const end = lineEnd(line)
   if (key === 'Backspace' && main.head !== line.from) return false
   if (key === 'Delete' && main.head !== end) return false
   if (key === 'Enter' && line.text.trim()) return false
@@ -69,12 +60,12 @@ function editFence(view: EditorView, key: 'Backspace' | 'Delete' | 'Enter' | 'Mo
   // turn the following paragraph into code. Only remove an empty paragraph.
   if (key === 'Backspace' && line.number > 2) {
     const previous = doc.line(line.number - 1)
-    const closeEnd = previous.to - Number(previous.text.endsWith('\r'))
-    const close = fenceMark(state, previous.from)
+    const closeEnd = lineEnd(previous)
+    const close = fenceMark(state, previous)
     const fence = close?.parent
     if (close && fence && close.from === fence.lastChild?.from && doc.lineAt(fence.from).number < previous.number - 1) {
       const last = doc.line(previous.number - 1)
-      const anchor = last.to - Number(last.text.endsWith('\r'))
+      const anchor = lineEnd(last)
       const empty = line.from === end
       view.dispatch({
         changes: empty ? { from: closeEnd, to: line.from } : undefined,
@@ -101,8 +92,8 @@ function editFence(view: EditorView, key: 'Backspace' | 'Delete' | 'Enter' | 'Mo
 
   const first = doc.line(open.number + 1)
   const last = doc.line(close.number - 1)
-  const lastEnd = last.to - Number(last.text.endsWith('\r'))
-  const closeEnd = close.to - Number(close.text.endsWith('\r'))
+  const lastEnd = lineEnd(last)
+  const closeEnd = lineEnd(close)
   if (key === 'Backspace' || key === 'Delete') {
     if (main.head !== (key === 'Backspace' ? first.from : lastEnd)) return false
     view.dispatch({
@@ -151,16 +142,28 @@ export const completeFence = [
     if (!tr.isUserEvent('input.type') || !tr.docChanged || tr.newSelection.ranges.length !== 1) return tr
     const { head } = tr.newSelection.main
     const line = tr.newDoc.lineAt(head)
-    if (head < 3 || !/^ {0,3}```\r?$/.test(line.text) || head !== line.from + line.text.trimEnd().length)
-      return tr
+    const match = /^( {0,3})(```|\$\$)\r?$/.exec(line.text)
+    if (!match || head !== lineEnd(line) || !canEdit(tr.startState)) return tr
+    const [, indent, marker] = match
+    const visual = tr.state.facet(visualMode)
+    const math = marker === '$$'
     // A later fence may belong to an existing block. Never borrow it for a new one.
-    if (!openingFence(tr.state, head)) return tr
-    const indent = line.text.slice(0, head - line.from - 3)
+    if (math) {
+      const node = syntaxTree(tr.state).resolve(head, -1)
+      const from = head - marker.length
+      if (node.name !== 'Paragraph' && !(node.name === 'DisplayMath' && node.from === from)) return tr
+      if (visual) return [tr, {
+        changes: { from, to: head },
+        selection: { anchor: from },
+        effects: insertMathBlock(from),
+        sequential: true,
+      }]
+    } else if (!openingFence(tr.state, head)) return tr
     return [
       tr,
       {
-        changes: { from: head, insert: '\n' + indent + '\n' + indent + '```' },
-        selection: { anchor: tr.state.facet(visualFences) ? head + 1 + indent.length : head },
+        changes: { from: head, insert: '\n' + indent + '\n' + indent + marker },
+        selection: { anchor: visual || math ? head + 1 + indent.length : head },
         sequential: true,
       },
     ]
@@ -178,7 +181,7 @@ export const completeFence = [
           if (
             indent == null ||
             line.number + 2 > state.doc.lines ||
-            main.head !== line.to - Number(line.text.endsWith('\r'))
+            main.head !== lineEnd(line)
           )
             return false
           const next = state.doc.line(line.number + 1)
@@ -189,7 +192,7 @@ export const completeFence = [
           )
             return false
           view.dispatch({
-            selection: { anchor: next.to - Number(next.text.endsWith('\r')) },
+            selection: { anchor: lineEnd(next) },
             scrollIntoView: true,
           })
           return true

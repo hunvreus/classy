@@ -8,6 +8,7 @@ import {
   openSelectedParents,
 } from '@/features/workspace/state/session-utils'
 import { queryKeys } from '@/lib/query'
+import { noteTimestamp } from '../state/tree-state'
 import { noteQuery } from '../state/queries'
 import { isOptimisticNoteId } from '@/lib/workspace/optimistic'
 import { markPerf } from '@/lib/perf'
@@ -71,8 +72,10 @@ export function useRouteNote({
   // Entry refreshes carry lock, move and access changes. Only the note
   // query and the live editor supply the body.
   const routeNote = useMemo(() => {
-    if (!entry || !loaded || loaded.deletedAt || loaded.updatedAt > entry.updatedAt) return loaded
-    return { ...loaded, ...entry, content: loaded.content }
+    if (!entry || !loaded || loaded.deletedAt || noteTimestamp(loaded) > noteTimestamp(entry)) return loaded
+    const updatedAt = entry.serverUpdatedAt && entry.serverUpdatedAt === loaded.serverUpdatedAt
+      ? loaded.updatedAt : entry.updatedAt
+    return { ...entry, content: loaded.content, updatedAt }
   }, [entry, loaded])
   const routeNoteLoading = Boolean(
     noteId &&

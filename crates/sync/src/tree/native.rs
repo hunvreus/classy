@@ -122,10 +122,7 @@ fn local_text(path: &Path) -> Result<String> {
     ensure!(file.metadata()?.len() <= 512000, "Invalid Markdown file");
     let mut text = String::new();
     file.take(512001).read_to_string(&mut text)?;
-    ensure!(
-        text.encode_utf16().count() <= 128000 && !text.contains('\0'),
-        "Invalid Markdown text"
-    );
+    validate_markdown(&text)?;
     Ok(text)
 }
 

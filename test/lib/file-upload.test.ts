@@ -2,6 +2,8 @@ import { EditorState } from '@codemirror/state'
 import { dropText, moveEmbed } from '@/lib/editor/file-drop'
 import { describe, expect, it } from 'vitest'
 
+import { markdownEditor } from '@/features/workspace/editor/setup'
+import { livePreview } from '@/lib/editor/live-preview'
 import { markdownForUploadedFile } from '@/lib/editor/file-uploads'
 import {
   acceptValueForCategories,
@@ -79,7 +81,7 @@ describe('editor file drops', () => {
   function move(source: string, position: number) {
     const state = EditorState.create({ doc: source, extensions: [EditorState.lineSeparator.of('\n')] })
     const from = source.indexOf(embed)
-    const changes = moveEmbed(state.doc, { from, to: from + embed.length }, position)
+    const changes = moveEmbed(state, { from, to: from + embed.length }, position)
     return changes ? state.update({ changes }).state.doc.toString() : source
   }
 
@@ -90,6 +92,17 @@ describe('editor file drops', () => {
     expect(move(end, 0)).toBe(start)
   })
 
+  it.each(['\n', '\r\n'])('separates moved embeds from rendered rows with %j', eol => {
+    const grid = ['| A | B |', '| --- | --- |', '| 1 | 2 |'].join(eol)
+    const doc = [embed, 'Before', '', grid].join(eol)
+    const state = EditorState.create({ doc, extensions: [markdownEditor, livePreview()] })
+    const changes = moveEmbed(state, { from: 0, to: embed.length }, doc.length)
+    const moved = state.update({ changes: changes!, userEvent: 'input.drop' }).state
+    expect(moved.sliceDoc()).toBe(['Before', '', grid, '', embed].join(eol))
+    const raw = EditorState.create({ doc, extensions: markdownEditor })
+    expect(dropText(raw, raw.doc.length, embed)).toBe('\n' + embed)
+  })
+
   it('leaves adjacent text intact and ignores drops onto the same embed', () => {
     const source = 'Before ' + embed + ' after\nLast'
     expect(move(source, source.length)).toBe('Before  after\nLast\n' + embed)
@@ -98,9 +111,9 @@ describe('editor file drops', () => {
   })
 
   it('uses the empty target line and separates drops above and below text', () => {
-    const { doc } = EditorState.create({ doc: 'Here\n\nEnd' })
-    expect(dropText(doc, 0, embed)).toBe(embed + '\n')
-    expect(dropText(doc, 4, embed)).toBe('\n' + embed)
-    expect(dropText(doc, 5, embed)).toBe(embed)
+    const state = EditorState.create({ doc: 'Here\n\nEnd' })
+    expect(dropText(state, 0, embed)).toBe(embed + '\n')
+    expect(dropText(state, 4, embed)).toBe('\n' + embed)
+    expect(dropText(state, 5, embed)).toBe(embed)
   })
 })

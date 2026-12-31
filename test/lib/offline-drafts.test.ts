@@ -434,3 +434,13 @@ it('does not drop a deletion after the journal failed to store the first edit', 
   await recover()
   expect(publications()).toEqual(['BC'])
 })
+
+it('never replaces a different writer or account on manual storage retry', () => {
+  const record = createJournal('user', 'note', 'workspace', 'A')
+  const prior = JSON.stringify({ text: 'A', op: 'other-writer', workspace: 'workspace' })
+  localStorage.setItem(draftKey, prior)
+  expect(record('B', 'snapshot')).toBe('other-tab')
+  localStorage.setItem(ownerKey, 'different')
+  expect(record('B', 'snapshot')).toBe('account')
+  expect(localStorage.getItem(draftKey)).toBe(prior)
+})

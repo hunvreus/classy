@@ -11,6 +11,7 @@ import { prepareCollabSession } from '@/lib/collab/api'
 import { pendingEdits } from '@/lib/collab/checkpoint'
 import { queryKeys } from '@/lib/query'
 import { draft } from '@/lib/editor/property-session'
+import { encodeYjsRelativePosition } from '@/lib/editor/yjs-anchors'
 import { RecentWriters } from '@/features/workspace/editor/writer-scope'
 import type { WriterScope } from '@/lib/collab/writer'
 import { clearOffline } from '@/lib/offline/cache'
@@ -31,6 +32,7 @@ beforeEach(() => {
   localStorage.setItem('classy-offline-account', 'author')
   vi.useFakeTimers({ now: new Date('2029-12-31T23:59:00Z') })
   vi.stubGlobal('fetch', send)
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
   connect.mockImplementation(() => {})
 })
@@ -201,6 +203,28 @@ it('cancels scheduled server checks when the document goes offline while keeping
   expect(JSON.parse(localStorage.getItem('classy-draft-author:note')!).text).toBe('one two')
 })
 
+it.each(['saved', 'busy', 'closed'])('retries a busy checkpoint once while the note is open (%s)', async outcome => {
+  let reads = 0
+  send.mockImplementation(async url => {
+    if (!String(url).endsWith('/head')) return Response.json(writable)
+    return ++reads === 1 || outcome === 'busy' ? new Response(null, { status: 503 }) : Response.json({ text: 'pending' })
+  })
+  const { view, unmount } = setup()
+  await advance()
+  act(() => {
+    socketAt(0).emit('status', [{ status: 'connected' }])
+    view.current!.dispatch({ changes: { from: 0, insert: 'pending' } })
+  })
+  await advance(2000)
+  const draft = () => localStorage.getItem('classy-draft-author:note')
+  expect(draft()).toContain('pending')
+  if (outcome === 'closed') unmount()
+  await advance(6000)
+  expect(reads).toBe(outcome === 'closed' ? 1 : 2)
+  if (outcome === 'saved') expect(draft()).toBeNull()
+  else expect(draft()).toContain('pending')
+})
+
 it('waits for the existing socket during transient backoff and checks the saved copy after reconnection', async () => {
   send.mockImplementation(async () => Response.json(writable))
   const { view } = setup()
@@ -366,6 +390,9 @@ it('keeps the unsaved copy locked in view if storage fails before an access rech
   const { view } = setup()
   await advance()
   const socket = socketAt(0)
+  const error = vi.spyOn(toast, 'error')
+  const writeText = vi.fn(async (_value: string) => {})
+  vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }))
   const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage full') })
   try {
     act(() => {
@@ -377,8 +404,29 @@ it('keeps the unsaved copy locked in view if storage fails before an access rech
     expect(view.current!.state.readOnly).toBe(true)
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
     expect(connect).toHaveBeenCalledOnce()
+    const notice = error.mock.calls.find(([, options]) => options?.dismissible === false)?.[1]
+    const action = notice?.action
+    if (!action || typeof action !== 'object' || !('onClick' in action)) throw new Error('Missing retry')
+    render(<>{typeof notice?.description !== 'function' && notice?.description}
+      <button onClick={action.onClick}>{action.label}</button></>)
+    fireEvent.click(screen.getByRole('button', { name: 'Copy Markdown' }))
+    expect(writeText).toHaveBeenCalledWith('only copy')
+    const retry = screen.getByRole('button', { name: 'Retry' })
+    expect(fireEvent.click(retry)).toBe(false)
+    expect(view.current?.state.doc.toString()).toBe('only copy')
+    expect(send).toHaveBeenCalledOnce()
+    storage.mockRestore()
+    send.mockResolvedValueOnce(Response.json({ ...writable, locked: true }))
+    fireEvent.click(retry)
+    await advance()
+    expect(JSON.parse(localStorage.getItem('classy-draft-author:note') ?? 'null')).toMatchObject({ text: 'only copy' })
+    expect(view.current?.state.readOnly).toBe(true)
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls.some(([url]) => String(url).endsWith('/operations'))).toBe(false)
+    expect(connect).toHaveBeenCalledOnce()
   } finally {
     storage.mockRestore()
+    error.mockRestore()
   }
 })
 
@@ -458,12 +506,17 @@ it('focuses a still-loading note when its requested editor becomes writable', as
   const request = pending<Response>()
   send.mockReturnValueOnce(request.promise)
   const { view, update } = setup()
-  update({ focusRequest: { noteId: 'note', version: 1 } })
+  const dismiss = vi.fn()
+  update({ focusRequest: { noteId: 'note', dismiss } })
   await advance(300)
   expect(view.current?.state.readOnly).toBe(true)
+  expect(dismiss).not.toHaveBeenCalled()
   request.resolve(Response.json(writable))
+  await advance()
+  expect(view.current?.state.readOnly).toBe(false)
   await advance(300)
   expect(view.current?.hasFocus).toBe(true)
+  expect(dismiss).toHaveBeenCalledOnce()
   expect(send.mock.calls.filter(([url]) => String(url).includes('/api/collab/'))).toHaveLength(1)
   expect(connect).toHaveBeenCalledOnce()
 })
@@ -472,10 +525,28 @@ it('does not steal focus after the user dismisses a note focus request', async (
   send.mockImplementation(async () => Response.json(writable))
   const { view, update } = setup()
   await advance()
-  update({ focusRequest: { noteId: 'note', version: 1 } })
+  update({ focusRequest: { noteId: 'note', dismiss: vi.fn() } })
   update({ focusRequest: null })
   await advance(300)
   expect(view.current?.hasFocus).toBe(false)
+})
+
+it('consumes the new-note request without taking focus back from another input', async () => {
+  send.mockImplementation(async () => Response.json(writable))
+  const { view, update } = setup()
+  const input = document.body.appendChild(document.createElement('input'))
+  try {
+    const dismiss = vi.fn()
+    update({ focusRequest: { noteId: 'note', dismiss } })
+    input.focus()
+    await advance()
+    await advance(300)
+    expect(dismiss).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(input)
+    expect(view.current?.hasFocus).toBe(false)
+  } finally {
+    input.remove()
+  }
 })
 
 it('recovers an initially unavailable session without requiring navigation or a reload', async () => {
@@ -488,6 +559,45 @@ it('recovers an initially unavailable session without requiring navigation or a 
   await advance(3000)
   expect(view.current?.state.readOnly).toBe(false)
   expect(connect).toHaveBeenCalledOnce()
+})
+
+it('reconnects before a prefetched note has painted its first preview', async () => {
+  const client = new QueryClient()
+  send.mockRejectedValueOnce(new TypeError('Disconnected during prefetch'))
+    .mockRejectedValueOnce(new TypeError('Still offline'))
+    .mockImplementation(async url => Response.json(String(url).includes('navigation') ? { user } : writable))
+  await prepareCollabSession(client, 'note', user.id)
+  const { view } = setup(false, client)
+  await advance()
+  expect(view.current).toBeNull()
+  window.dispatchEvent(new Event('online'))
+  await advance(50)
+  expect(view.current?.state.readOnly).toBe(false)
+  expect(connect).toHaveBeenCalledOnce()
+})
+
+it('preserves comment highlights when reopening a large offline insertion', async () => {
+  const before = 'Read approved wording here.'
+  const doc = new Y.Doc()
+  const text = doc.getText('content')
+  text.insert(0, before)
+  const thread = {
+    id: 'review', noteId: 'note', createdText: 'approved wording',
+    anchorStart: encodeYjsRelativePosition(Y.createRelativePositionFromTypeIndex(text, 5, 0)),
+    anchorEnd: encodeYjsRelativePosition(Y.createRelativePositionFromTypeIndex(text, 21, -1)),
+    createdAt: '', updatedAt: '', createdBy: user, messages: [],
+    resolvedAt: null, resolvedBy: null, resolvedByUserId: null,
+  }
+  const initialState = pendingEdits(Y.encodeStateAsUpdate(doc))
+  doc.destroy()
+  const copy = before + 'z'.repeat(1025)
+  store(user.id, 'note', { workspace: 'space', before, text: copy })
+  send.mockResolvedValueOnce(Response.json({ ...writable, initialState, initialContent: before, offline: true }))
+  const { view, update } = setup()
+  update({ comments: [thread] })
+  await advance(80)
+  expect(view.current?.state.doc.toString()).toBe(copy)
+  expect(view.current?.dom.querySelector('.cm-commentRange')?.textContent).toBe(thread.createdText)
 })
 
 it('never opens a session under a different author after the active account changed', async () => {

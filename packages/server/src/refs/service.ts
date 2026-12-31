@@ -28,19 +28,13 @@ type TargetChange = {
   job?: JobLease
 }
 
-export async function reconcileFolderRefs(
-  actor: ActorRef, workspaceId: string, folderId: string, action: 'move' | 'restore',
-) {
-  const { aliases, noteIds, fileIds } = await listFolderTargets(workspaceId, folderId)
+export async function restoreFolderRefs(actor: ActorRef, workspaceId: string, folderId: string) {
+  const { aliases, noteIds } = await listFolderTargets(workspaceId, folderId)
   if (!aliases.length) return
   // Restored notes have no saved outbound IDs. Resolve their original text
   // against the restored tree without reformatting it as a move.
-  if (action === 'restore') {
-    await reconcileTargetRefs({ actor, workspaceId, aliases })
-    await reindexSources(workspaceId, noteIds)
-  } else {
-    await reconcileTargetRefs({ actor, workspaceId, aliases, noteIds, fileIds, sourcesMoved: true })
-  }
+  await reconcileTargetRefs({ actor, workspaceId, aliases })
+  await reindexSources(workspaceId, noteIds)
 }
 
 // Use IDs from before the change and paths from after it. Reindexing partway
@@ -53,7 +47,8 @@ export async function reconcileTargetRefs(change: TargetChange) {
     columns: { id: true },
     where: and(eq(refs.workspaceId, workspaceId), or(eq(refs.targetType, 'note'), eq(refs.targetType, 'file'))),
   })
-  if (!linked) return resolvePendingRefs(workspaceId, names, change.sourcesMoved ? changed.note : undefined)
+  const moved = change.sourcesMoved ? changed.note : undefined
+  if (!linked) return resolvePendingRefs(workspaceId, names, moved, change.job)
 
   // Only entries sharing the new names can introduce ambiguity. A moved
   // source may also link to unrelated targets, but only load those if needed.
@@ -93,7 +88,7 @@ export async function reconcileTargetRefs(change: TargetChange) {
       })
     }
   }
-  await resolvePendingRefs(workspaceId, names)
+  await resolvePendingRefs(workspaceId, names, moved, change.job)
 }
 
 type RewriteContext = {

@@ -33,6 +33,7 @@ type Options = {
     storageFull: () => void
     journal: (problem: JournalFailure | null) => void
     retained: (retry: () => void) => void
+    unsaved: (copy: () => string | undefined, retry: () => boolean) => void
     readOnly: (review: () => void) => void
   }
   status: (issue: 'none' | 'offline' | 'service') => void
@@ -79,7 +80,17 @@ export function connectNote(note: Note, options: Options) {
     stopRecovery?.()
     disconnect()
     // Replacing the view here would destroy the only copy of the edit.
-    if (pending()) return options.lock('unsaved')
+    if (writer && pending()) {
+      options.lock('unsaved')
+      return notices.unsaved(
+        () => signal.aborted ? undefined : writer?.doc.getText('content').toString(),
+        () => {
+          if (signal.aborted || !writer?.journal.retry()) return false
+          options.refreshLock()
+          return true
+        },
+      )
+    }
     options.lock(reason)
     if (reason === 'access') reopen()
   }

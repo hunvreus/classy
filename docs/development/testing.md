@@ -31,6 +31,15 @@ The sidebar test holds the first note’s WebSocket handshake, types in the note
 
 The lock test pauses the session request during both lock and unlock. It checks that editing stays disabled until the server grants access and that scroll position, the decoded image, table width and the bottom border stay intact.
 
+## Measure editing latency
+
+Install the test browsers with `pnpm exec playwright-core install firefox webkit`. Run one benchmark at a time. Use the same machine, browsers, stylesheet and test code for both revisions. Alternate runs and compare the same note, action and browser. Close unrelated test processes before measuring.
+
+- Run `node scripts/test/editor-benchmark.mjs` for the CodeMirror and Yjs fixture. Each JSON line reports synchronous dispatch time and time to the next animation frame in milliseconds. The fixture finishes any pending parse before timing, warms up with five actions, measures 32 more and checks the final Markdown in both buffers.
+- After `pnpm build`, run `node scripts/test/accounts.mjs --node-only --editing-only` for the signed-in app. A temporary account opens notes with 10 and 500 tables. The test types into the first line, with the table of contents closed and open, and checks the server’s saved text. Each `Editing` line reports time from keydown to the expected text in the DOM, then to the first and second animation frames.
+
+The fixture includes prose, mixed Markdown, many small tables, one large table, references and callouts. The Markdown case uses the same source as the 500-table Visual case. Punctuation and line splits alternate insertion and deletion. Cursor moves and selections use text ranges. Table arrows use the editor’s key handlers. The signed-in check includes the workspace, title updates and local persistence. Frame timestamps measure opportunities to paint. They depend on the browser’s refresh cadence and do not measure display latency or a server acknowledgment.
+
 ## Expectations
 
 - Add characterization tests before decomposing large modules.

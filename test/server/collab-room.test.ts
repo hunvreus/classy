@@ -117,6 +117,25 @@ it('opens a read-only session at the live revision while the last save is pendin
   }
 })
 
+it('does not acknowledge an edit that arrived during a browser checkpoint', async () => {
+  const { doc, text, release } = await delayedWrite()
+  try {
+    const pending = server.checkpointForSync('one')
+    expect(await server.readActiveState('one')).toMatchObject({ status: 'active', content: 'one' })
+    doc.transact(() => text.insert(text.length, ' two'), actor)
+    release()
+    await expect(pending).rejects.toMatchObject({ status: 503 })
+    await server.checkpointForSync('one')
+    const saved = new Y.Doc()
+    Y.applyUpdate(saved, persisted)
+    expect(saved.getText('content').toString()).toBe('one two')
+    saved.destroy()
+  } finally {
+    release()
+    await close(doc)
+  }
+})
+
 it('awaits the last edit and its actor before reloading a room', async () => {
   const { doc, text, release } = await delayedWrite()
   doc.transact(() => text.insert(text.length, ' two'), actor)

@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Textarea } from '@/components/ui/textarea'
 import type { JournalFailure } from '@/lib/offline/journal'
 import type { ReviewDraft } from '@/lib/offline/drafts'
+import { copyToClipboard } from '../notes/export'
 
 const journalMessages: Record<JournalFailure, string> = {
   account: 'Cannot keep an offline copy for this account. Copy your changes before leaving.',
@@ -30,6 +31,20 @@ export function draftNotices(noteId: string) {
     retained(retry: () => void) {
       toast.warning('Offline changes retained. Showing a read-only copy.', {
         id, duration: Infinity, action: { label: 'Retry', onClick: retry },
+      })
+    },
+    unsaved(read: () => string | undefined, retry: () => boolean) {
+      toast.error('This note is read-only. Your latest edits are only in this tab.', {
+        id, duration: Infinity, dismissible: false,
+        description: <Button type="button" variant="link" className="h-auto p-0" onClick={() => {
+          const text = read()
+          if (text !== undefined) void copyToClipboard(text, 'Markdown copied.')
+        }}>Copy Markdown</Button>,
+        action: { label: 'Retry', onClick(event) {
+          if (retry()) return
+          event.preventDefault()
+          toast.error('Still unable to save. Copy your edits before leaving this tab.')
+        } },
       })
     },
     readOnly(review: () => void) {

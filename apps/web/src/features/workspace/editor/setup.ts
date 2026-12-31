@@ -1,12 +1,12 @@
 import { propertySession } from '@/lib/editor/property-session'
+import { noteLanguage } from '@/lib/editor/incremental-markdown'
 import { completeFence } from '@/lib/editor/code-fence'
+import { mathSelection } from '@/lib/editor/math'
 import { preserveLineEndings } from '@/lib/editor/line-endings'
 import { markdown } from "@codemirror/lang-markdown";
-import { Parser, type Input } from '@lezer/common'
-import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { languages } from "@codemirror/language-data";
 import { minimalSetup } from "codemirror";
-import { HighlightStyle, Language, LanguageSupport, syntaxHighlighting } from "@codemirror/language";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { search, searchKeymap } from "@codemirror/search";
 import { EditorView, keymap } from "@codemirror/view";
 import { classHighlighter, tags } from "@lezer/highlight";
@@ -47,41 +47,12 @@ const editorHighlighting = syntaxHighlighting(
 
 export const textEditor = [preserveLineEndings, minimalSetup, search({ top: true }), keymap.of(searchKeymap.filter(binding => ["Mod-f", "Mod-g", "Escape"].includes(binding.key ?? ""))), EditorView.lineWrapping];
 
-const body = markdown({ extensions: markdownExtensions, codeLanguages: languages })
-const metadata = yamlFrontmatter({ content: body }).language
-
-// The YAML grammar otherwise consumes the rest of a note after a leading divider.
-function hasFrontmatter(input: Input) {
-  const opener = /^---\r?\n/.exec(input.read(0, Math.min(input.length, 5)))
-  if (!opener) return false
-  for (let size = 1024; ; size *= 2) {
-    const header = input.read(opener[0].length, Math.min(input.length, size))
-    const end = /^---\r?(?:\n|$)/m.exec(header)
-    if (end && (size >= input.length || end.index + end[0].length < header.length)) {
-      // A pair of dividers separated by prose is not a properties block.
-      const source = header.slice(0, end.index)
-      return /^(?:[^\s#][^\n]*?:(?:\s|$)|- |[\[{])/m.test(source) ||
-        source.split('\n').every(line => /^\s*(?:#|$)/.test(line))
-    }
-    if (size >= input.length) return false
-  }
-}
-
-class NoteParser extends Parser {
-  createParse(...args: Parameters<Parser['createParse']>) {
-    const [input, fragments, ranges] = args
-    const hasHeader = hasFrontmatter(input)
-    const parser = hasHeader ? metadata.parser : body.language.parser
-    const reusable = fragments.filter(fragment => !!fragment.tree.topNode.getChild('Frontmatter') === hasHeader)
-    return parser.startParse(input, reusable, ranges)
-  }
-}
-
 export const markdownEditor = [
   textEditor,
   completeFence,
+  mathSelection,
   propertySession,
-  new LanguageSupport(new Language(body.language.data, new NoteParser(), [], 'markdown'), body.support),
+  noteLanguage(markdown({ extensions: markdownExtensions, codeLanguages: languages })),
   baseClassHighlighting,
   editorHighlighting,
   markdownDecorations,
@@ -96,6 +67,7 @@ export function scrollToLine(view: EditorView | null, lineNumber: number) {
   view.dispatch({
     effects: EditorView.scrollIntoView(line.from, { y: "center" }),
     selection: { anchor: line.from },
+    userEvent: "select",
   });
   view.focus();
 }

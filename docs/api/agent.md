@@ -4,6 +4,7 @@ Use the [public API reference](https://classy.md/docs/api/agent/) for routes, re
 
 ## Implementation rules
 
+- Publish the REST and MCP entry points at `/.well-known/api-catalog` as an [RFC 9727 linkset](https://www.rfc-editor.org/rfc/rfc9727.html). Derive it and the connection instructions from the same public manifest. Use the configured installation origin and keep workspace data out of discovery responses.
 - Keep agent-specific handlers under `/api/agent`. Reuse the [workspace file endpoints](https://classy.md/docs/api/agent/#files) and recheck access on every mutation. Administrative routes require a human session.
 - Keep handlers thin. Services own grants, live document reads, mutations and conflict checks. Validate public request shapes in [requests.ts](../../packages/server/src/agents/requests.ts).
 - Hash tokens at rest. Reveal a key only once. Retain the prefix, name, role, scope, creator, expiration, last use and revocation time for management.

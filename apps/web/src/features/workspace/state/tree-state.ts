@@ -1,10 +1,20 @@
 import type { QueryClient } from '@tanstack/react-query'
-import type { EntryTarget, WorkspaceData } from '@/lib/workspace/types'
+import type { EntryTarget, NoteMetadata, WorkspaceData } from '@/lib/workspace/types'
 import { queryKeys } from '@/lib/query'
 import {
   isOptimisticNoteId,
   optimisticNoteIdentityKey,
 } from "@/lib/workspace/optimistic";
+
+// A browser clock can lead the server by minutes. It may update the label
+// and sort order but must never outrank a lock, move or access change.
+export function noteTimestamp(note: NoteMetadata) {
+  return note.serverUpdatedAt ?? note.updatedAt
+}
+
+export function localEditTime(note: NoteMetadata, updatedAt: string) {
+  return { serverUpdatedAt: noteTimestamp(note), updatedAt }
+}
 
 export function requireWorkspace(data: WorkspaceData | null) {
   if (!data) throw new Error('Workspace unavailable.')

@@ -1,16 +1,23 @@
 // @vitest-environment jsdom
 import '../fixtures/editor'
 import { toggleInlineMath } from '@/lib/editor/markdown-commands'
+import { lineEnd } from '@/lib/editor/line-endings'
 import { addProperty, propertyDocument } from '@/lib/editor/properties'
 import { EditorView } from '@codemirror/view'
-import { afterEach, expect, it, vi } from 'vitest'
+import { Compartment, EditorState } from '@codemirror/state'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fireEvent, waitFor, screen } from '@testing-library/react'
 import { markdownEditor } from '@/features/workspace/editor/setup'
-import { livePreview, previewFilesChanged } from '@/lib/editor/live-preview'
+import { livePreview } from '@/lib/editor/live-preview'
+import { previewFilesChanged } from '@/lib/editor/property-files'
 import { markdownLinkAt } from '@/lib/editor/references'
 import { slashCommandsWithTrigger } from '@/lib/editor/slash-commands'
 
 let view: EditorView
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+})
+
 function show(doc: string) {
   view = new EditorView({
     doc, parent: document.body, extensions: [markdownEditor, slashCommandsWithTrigger, livePreview()],
@@ -24,6 +31,30 @@ it('shows the same wikilink alias in a heading as in the outline', () => {
   const dom = show('# [[Folder/| | | --- | --- | Data|Report]]\n\n[[Note|A | B]]')
   expect(dom.querySelector('.cm-preview-h1')?.textContent).toBe('Report')
   expect(dom.querySelectorAll('.cm-wikilink-target')[1]?.textContent).toBe('A | B')
+})
+
+it.each(['# ', '## ', '> ', '-   ', '1.  ', '- [ ] ', '> - [x] '])(
+  'keeps typing after the visible block marker for %j',
+  prefix => {
+    const label = 'Markdown'
+    const dom = show(prefix + label + '\r\n\r\nNext')
+    view.dispatch({ selection: { anchor: 0 }, userEvent: 'select' })
+    expect(view.state.selection.main.head).toBe(prefix.length)
+    view.dispatch(view.state.replaceSelection('New '), { userEvent: 'input.type' })
+    expect(view.state.doc.line(1).text).toBe(prefix + 'New ' + label + '\r')
+    expect(dom.querySelector('.cm-line')?.textContent).toContain('New Markdown')
+    if (prefix.includes('[')) {
+      const checkbox = dom.querySelector<HTMLInputElement>('input[type=checkbox]')
+      expect(checkbox?.checked).toBe(prefix.includes('[x]'))
+      expect(checkbox?.getAttribute('aria-label')).toBe('New Markdown')
+    }
+  },
+)
+
+it('renders adjacent wiki aliases, ordinary links and emphasis in document order', () => {
+  const dom = show('[[One|**First**]][[Two]] [Third](/third) [[Four|*Last*]]')
+  expect(dom.textContent).toBe('FirstTwo Third Last')
+  expect(Array.from(dom.querySelectorAll('.cm-wikilink-target'), el => el.textContent)).toEqual(['First', 'Two', 'Last'])
 })
 
 it('distinguishes rules, underlined headings and literal code across line endings', () => {
@@ -49,8 +80,8 @@ it('renders metadata and callouts without interpreting their code examples', asy
   await screen.findByRole('button', { name: 'Properties' })
   expect(dom.querySelector('.cm-property-title')?.textContent).toBe('Properties (1)')
   expect(dom.querySelector<HTMLInputElement>('.cm-property-name')?.value).toBe('title')
-  expect(dom.querySelectorAll('.cm-callout-TIP')).toHaveLength(2)
   await waitFor(() => expect(dom.querySelector('.cm-callout-title')?.textContent).toBe('Tip'))
+  expect(dom.querySelectorAll('.cm-callout-TIP')).toHaveLength(2)
   expect(dom.textContent).toContain('&amp; & © https://example.com')
   expect(dom.textContent).not.toContain('\\')
 })
@@ -71,16 +102,182 @@ it('resolves full, collapsed and shortcut references and numbered footnotes', ()
   expect(view.state.selection.main.head).toBe(view.state.doc.toString().indexOf('[^a]'))
 })
 
-it('renders MathML and safe markup while leaving prices, code and active HTML inert', async () => {
+it('typesets formulas with accessible MathML while leaving prices, code and active HTML inert', async () => {
   const dom = show('Cost $5 or $10. $x^2$ <kbd>Tab</kbd> `$y$`\n\n$$\n\\frac{1}{2}\n$$\n\n<div onclick="bad()"><strong>Safe</strong></div>\n\n<script>bad()</script>')
   expect(dom.textContent).toContain('Cost $5 or $10.')
   expect(dom.querySelector('kbd')?.textContent).toBe('Tab')
   expect(dom.querySelector('.cm-rendered-HTMLBlock strong')?.textContent).toBe('Safe')
   expect(dom.querySelector('[onclick], script')).toBeNull()
-  await waitFor(() => expect(dom.querySelectorAll('math')).toHaveLength(2))
+  await waitFor(() => expect(dom.querySelectorAll('.katex-mathml math')).toHaveLength(2))
+  expect(dom.querySelectorAll('.katex-html[aria-hidden="true"]')).toHaveLength(2)
+  expect(dom.querySelector('.cm-rendered-DisplayMath .katex-display .mfrac')).toBeTruthy()
   expect(dom.querySelector('mfrac')).toBeTruthy()
   view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf('x^2') } })
-  expect(dom.textContent).toContain('$x^2$')
+  expect(dom.textContent).not.toContain('$x^2$')
+  expect(dom.querySelector('.cm-rendered-InlineMath math')).toBeTruthy()
+})
+
+it.each([
+  ['InlineMath', '$x^2$', '$y^3$'],
+  ['DisplayMath', '$$x^2$$', '$$y^3$$'],
+  ['DisplayMath', '$$x^2\n$$', '$$\ny^3\n$$'],
+  ['DisplayMath', '  $$  \nx^2\n  $$  ', '  $$  \ny^3\n  $$  '],
+  ['DisplayMath', '$$\nx^2\n$$', '$$\ny^3\n$$'],
+  ['DisplayMath', '$$\r\nx^2\r\n$$', '$$\r\ny^3\r\n$$'],
+])('edits %s in a local popover and preserves the delimiters of %j', async (kind, source, expected) => {
+  const doc = 'Before\n\n' + source + '\n\nAfter'
+  const dom = show(doc)
+  const formula = () => dom.querySelector<HTMLElement>('.cm-rendered-' + kind)!
+  formula().click()
+  const input = await screen.findByRole('textbox', { name: 'LaTeX' }) as HTMLTextAreaElement | HTMLInputElement
+  expect(input.tagName).toBe(kind === 'InlineMath' ? 'INPUT' : 'TEXTAREA')
+  const syntax = screen.getByRole('link', { hidden: true })
+  expect(syntax.textContent?.trim()).toBe('LaTeX syntax')
+  expect(syntax.getAttribute('data-variant')).toBe('ghost')
+  expect(syntax.querySelector('[data-icon="inline-end"]')?.getAttribute('data-symbol')).toBe('arrow-up-right-01')
+  expect(syntax.getAttribute('href')).toBe('https://katex.org/docs/supported.html')
+  expect(syntax.getAttribute('target')).toBe('_blank')
+  expect(input.value).toBe('x^2')
+  fireEvent.input(input, { target: { value: 'y^3' } })
+  await waitFor(() => expect(formula().querySelector('mi')?.textContent).toBe('y'))
+  expect(view.state.sliceDoc()).toBe(doc)
+  expect(dom.innerHTML).not.toContain('$y^3$')
+  fireEvent.keyDown(input, { key: 'Escape' })
+  expect(view.state.sliceDoc()).toBe(doc)
+  await waitFor(() => expect(input.isConnected).toBe(false))
+  await waitFor(() => expect(formula().querySelector('mi')?.textContent).toBe('x'))
+  formula().click()
+  const next = await screen.findByRole('textbox', { name: 'LaTeX' })
+  fireEvent.input(next, { target: { value: 'y^3' } })
+  fireEvent.keyDown(next, { key: 'Enter' })
+  await waitFor(() => expect(next.isConnected).toBe(false))
+  expect(view.state.sliceDoc()).toBe('Before\n\n' + expected + '\n\nAfter')
+  const mac = /Mac/.test(navigator.platform)
+  fireEvent.keyDown(dom, { key: 'z', metaKey: mac, ctrlKey: !mac })
+  expect(view.state.sliceDoc()).toBe(doc)
+})
+
+it('keeps the draft on the clicked occurrence across edits and rejects overlapping changes', async () => {
+  const dom = show('A $x$ B $x$')
+  const edit = async () => {
+    dom.querySelectorAll<HTMLElement>('.cm-rendered-InlineMath')[1].click()
+    const input = await screen.findByRole('textbox', { name: 'LaTeX' })
+    fireEvent.input(input, { target: { value: 'z' } })
+    return input
+  }
+  const input = await edit()
+  view.dispatch({ changes: { from: 0, insert: 'Peer ' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(view.state.sliceDoc()).toBe('Peer A $x$ B $z$'))
+  const draft = await edit()
+  fireEvent.input(draft, { target: { value: 'mine' } })
+  const at = view.state.sliceDoc().lastIndexOf('z')
+  view.dispatch({ changes: { from: at, to: at + 1, insert: 'theirs' } })
+  fireEvent.keyDown(draft, { key: 'Enter' })
+  expect(view.state.sliceDoc()).toBe('Peer A $x$ B $theirs$')
+  expect((draft as HTMLInputElement).value).toBe('mine')
+  // The popover hides outside its anchor's bounds. jsdom has no layout.
+  await waitFor(() => expect(screen.getByRole('status', { hidden: true }).textContent).toMatch(/changed/i))
+})
+
+it('keeps incomplete LaTeX and extra delimiters local until corrected', async () => {
+  const dom = show('Area $x$ here')
+  dom.querySelector<HTMLElement>('.cm-rendered-InlineMath')!.click()
+  const input = await screen.findByRole('textbox', { name: 'LaTeX' })
+  await waitFor(() => expect(dom.querySelector('.cm-math-preview mi')?.textContent).toBe('x'))
+  expect(fireEvent.paste(input, { clipboardData: { getData: () => 'x\ny' } })).toBe(false)
+  expect(screen.getByRole('status', { hidden: true }).textContent).toMatch(/math block/i)
+  expect((input as HTMLInputElement).value).toBe('x')
+  expect(view.state.sliceDoc()).toBe('Area $x$ here')
+  for (const [value, message] of [
+    ['\\frac{1}{', /Invalid LaTeX syntax\..*closing brace/],
+    ['x$ and $y', /dollar signs/],
+    ['\\unknowncommand{private}', /Unknown command.*\\unknowncommand/],
+    ['x^2^3', /^Invalid LaTeX syntax\./],
+  ] as const) {
+    fireEvent.input(input, { target: { value } })
+    expect(input.getAttribute('aria-invalid')).toBe('false')
+    expect(input.hasAttribute('aria-describedby')).toBe(false)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(input.getAttribute('aria-invalid')).toBe('true'))
+    view.dispatch({ selection: { anchor: 0 } })
+    const error = screen.getByRole('status', { hidden: true })
+    expect(input.getAttribute('aria-describedby')).toBe(error.id)
+    expect(error.textContent).toMatch(message)
+    expect(error.textContent).not.toMatch(/KaTeX parse error|private/)
+    if (value.startsWith('\\frac')) expect(dom.querySelector('.cm-math-preview mi')?.textContent).toBe('x')
+    expect(view.state.sliceDoc()).toBe('Area $x$ here')
+  }
+  fireEvent.input(input, { target: { value: '\\frac{1}{2}' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(view.state.sliceDoc()).toBe('Area $\\frac{1}{2}$ here'))
+})
+
+it('points out a missing backslash at the start of an aligned block and lets the author correct it', async () => {
+  const dom = show('$$\nx\n$$')
+  dom.querySelector<HTMLElement>('.cm-rendered-DisplayMath')!.click()
+  const input = await screen.findByRole('textbox', { name: 'LaTeX' })
+  const value = 'begin{aligned}f(x) &= 1 \\\\ y &= 2\\end{aligned}'
+  fireEvent.input(input, { target: { value } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  const error = await screen.findByRole('status', { hidden: true })
+  expect(error.textContent).toContain('\\begin{aligned}')
+  expect(view.state.sliceDoc()).toBe('$$\nx\n$$')
+  fireEvent.input(input, { target: { value: '\\' + value } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(view.state.sliceDoc()).toBe('$$\n\\' + value + '\n$$'))
+})
+
+it('drops the old result if the saved formula becomes invalid', async () => {
+  const dom = show('$x$')
+  await waitFor(() => expect(dom.querySelector('math')).toBeTruthy())
+  view.dispatch({ changes: { from: 1, to: 2, insert: '\\frac{' } })
+  await waitFor(() => expect(dom.querySelector('.cm-rendered-InlineMath')?.textContent).toBe('$\\frac{$'))
+})
+
+it.each([
+  ['$a+b$ next', '$a+b$! next'],
+  ['$$\na+b\n$$\n~~~js\nnext\n~~~', '$$\na+b\n$$\n~~~js\n!next\n~~~'],
+])('moves the Markdown caret out of a rendered formula on returning to Visual in %j', (doc, expected) => {
+  const mode = new Compartment()
+  view = new EditorView({ parent: document.body, doc, selection: { anchor: doc.indexOf('+') },
+    extensions: [markdownEditor, mode.of([])] })
+  view.dispatch({ effects: mode.reconfigure(livePreview()) })
+  view.dispatch(view.state.replaceSelection('!'))
+  expect(view.state.sliceDoc()).toBe(expected)
+})
+
+it('stops formula edits when the note becomes read-only', async () => {
+  const lock = new Compartment()
+  view = new EditorView({ parent: document.body, doc: '$x$', extensions: [markdownEditor, livePreview(), lock.of([])] })
+  const formula = () => view.contentDOM.querySelector<HTMLElement>('.cm-rendered-InlineMath')!
+  formula().click()
+  const input = await screen.findByRole('textbox', { name: 'LaTeX' })
+  fireEvent.input(input, { target: { value: 'unsaved' } })
+  view.dispatch({ effects: lock.reconfigure(EditorState.readOnly.of(true)) })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(view.state.sliceDoc()).toBe('$x$')
+  fireEvent.keyDown(input, { key: 'Escape' })
+  await waitFor(() => expect(input.isConnected).toBe(false))
+  formula().click()
+  expect(screen.queryByRole('textbox', { name: 'LaTeX' })).toBeNull()
+})
+
+it('uses code shading in Markdown, keeps dollar signs visible and clears the styling in Visual', async () => {
+  const preview = new Compartment()
+  const doc = 'Price $5 and $10. Then $x$ and $$y$$.\n\n$$\r\nz\r\n$$\r\n\r\n' + '\x60$literal$\x60'
+  view = new EditorView({ parent: document.body, doc, extensions: [markdownEditor, preview.of([])] })
+  const dom = view.contentDOM
+  expect(Array.from(dom.querySelectorAll('.cm-math-delimiter'), el => el.textContent)).toEqual(['$', '$', '$$', '$$', '$$', '$$'])
+  expect(dom.querySelectorAll('.cm-math-line')).toHaveLength(3)
+  expect(dom.querySelectorAll('.cm-math-inline')).toHaveLength(2)
+  expect(dom.querySelector('math')).toBeNull()
+  view.dispatch({ effects: preview.reconfigure(livePreview()) })
+  await waitFor(() => expect(dom.querySelectorAll('math')).toHaveLength(3))
+  expect(dom.querySelector('.cm-math-line, .cm-math-inline, .cm-math-delimiter')).toBeNull()
+  view.dispatch({ effects: preview.reconfigure([]) })
+  expect(dom.querySelectorAll('.cm-math-line')).toHaveLength(3)
+  expect(view.state.sliceDoc()).toBe(doc)
 })
 
 function press(key: string) {
@@ -300,15 +497,181 @@ async function choose(label: string) {
   options.find(option => option.textContent === label)!.click()
 }
 
-it.each([
-  ['Callout', '> [!NOTE]\n> ', 12],
-  ['Inline math', '$$', 1],
-  ['Math', '$$\n\n$$', 3],
-] as const)('places the caret inside a new %s', async (command, text, head) => {
+it('places the caret inside a new callout', async () => {
   show('')
-  await choose(command)
-  expect(view.state.doc.toString()).toBe(text)
-  expect(view.state.selection.main.head).toBe(head)
+  await choose('Callout')
+  expect(view.state.doc.toString()).toBe('> [!NOTE]\n> ')
+  expect(view.state.selection.main.head).toBe(12)
+})
+
+it('offers a math block in Insert and previews a new equation before saving it', async () => {
+  const dom = show('')
+  await choose('Math block')
+  const input = await screen.findByRole('textbox', { name: 'LaTeX' })
+  fireEvent.input(input, { target: { value: 'x^2' } })
+  await waitFor(() => expect(dom.querySelector('.cm-rendered-DisplayMath msup')).toBeTruthy())
+  expect(view.state.sliceDoc()).toBe('')
+  fireEvent.keyDown(input, { key: 'Escape' })
+  await waitFor(() => expect(input.isConnected).toBe(false))
+  expect(dom.querySelector('.cm-rendered-DisplayMath')).toBeNull()
+  expect(view.state.sliceDoc()).toBe('')
+  await choose('Math block')
+  fireEvent.input(await screen.findByRole('textbox', { name: 'LaTeX' }), { target: { value: 'x^2' } })
+  const done = await screen.findByText('Done', { selector: 'button' })
+  await waitFor(() => expect(done.hasAttribute('disabled')).toBe(false))
+  fireEvent.click(done)
+  await waitFor(() => expect(view.state.sliceDoc()).toBe('$$\nx^2\n$$'))
+  expect(dom.querySelector('.cm-rendered-DisplayMath')).toBeTruthy()
+})
+
+it('preserves CRLFs when adding a block between words', async () => {
+  show('Before After\r\nNext')
+  view.dispatch({ selection: { anchor: 7 } })
+  await choose('Math block')
+  const input = await screen.findByRole('textbox', { name: 'LaTeX' })
+  fireEvent.input(input, { target: { value: 'a +\nb' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(view.state.sliceDoc()).toBe('Before \r\n\r\n$$\r\na +\r\nb\r\n$$\r\n\r\nAfter\r\nNext'))
+})
+
+it('inserts raw delimiters for a math block in Markdown', async () => {
+  view = new EditorView({ parent: document.body, extensions: [markdownEditor, slashCommandsWithTrigger] })
+  await choose('Math block')
+  expect(screen.queryByRole('textbox', { name: 'LaTeX' })).toBeNull()
+  expect(view.dom.querySelectorAll('.cm-math-line')).toHaveLength(3)
+  view.dispatch(view.state.replaceSelection('x^2'))
+  expect(view.state.sliceDoc()).toBe('$$\nx^2\n$$')
+  expect(view.dom.querySelectorAll('.cm-math-line')).toHaveLength(3)
+})
+
+it.each(['\n', '\r\n'])('pairs a standalone math fence and keeps blank lines shaded in Markdown (%j)', eol => {
+  const before = 'Before' + eol
+  const after = eol + 'After' + eol + eol + ['$$', 'y', '$$'].join(eol)
+  view = new EditorView({ doc: before + after, selection: { anchor: before.length },
+    parent: document.body, extensions: [markdownEditor] })
+  for (const char of '$$') view.dispatch(view.state.replaceSelection(char), { userEvent: 'input.type' })
+  const empty = before + '$$' + eol + eol + '$$' + after
+  expect(view.state.sliceDoc()).toBe(empty)
+  expect(view.state.selection.main.head).toBe(before.length + 2 + eol.length)
+  const lines = () => Array.from(view.contentDOM.querySelectorAll('.cm-math-line'), el => el.textContent)
+  expect(lines()).toEqual(['$$', '', '$$', '$$', 'y', '$$'])
+  view.dispatch(view.state.replaceSelection('a\n \n\nb'), { userEvent: 'input.paste' })
+  expect(lines()).toEqual(['$$', 'a', ' ', '', 'b', '$$', '$$', 'y', '$$'])
+  view.dispatch({ changes: { from: before.length + 2 + eol.length, to: lineEnd(view.state.doc.line(6)) },
+    userEvent: 'delete.backward' })
+  expect(view.state.sliceDoc()).toBe(empty)
+  expect(lines()).toEqual(['$$', '', '$$', '$$', 'y', '$$'])
+})
+
+it('keeps separate math blocks across blank lines without hiding other Markdown', async () => {
+  const doc = '$$\n\n$$\n\n$$\na +\n\nb\n$$\n\n$$\n\n~~~\n$$\n~~~\n\n# Still here'
+  const dom = show(doc)
+  await waitFor(() => expect(dom.querySelectorAll('.cm-rendered-DisplayMath')).toHaveLength(2))
+  expect(dom.querySelector('.cm-rendered-DisplayMath')?.textContent).toBe('Equation')
+  expect(dom.querySelector('math')).toBeTruthy()
+  expect(dom.querySelector('.cm-code-block')?.textContent).toContain('$$')
+  expect(dom.querySelector('.cm-preview-h1')?.textContent).toBe('Still here')
+})
+
+it.each(['Use $', '\\$', '~~~\n$', '    $', '---\nkey: a\n$\n---'])('leaves literal dollars alone in %j', doc => {
+  view = new EditorView({ parent: document.body, doc, extensions: markdownEditor })
+  view.dispatch({ selection: { anchor: doc.indexOf('$') + 1 } })
+  view.dispatch(view.state.replaceSelection('$'), { userEvent: 'input.type' })
+  expect(view.state.sliceDoc()).toBe(doc.replace('$', () => '$$'))
+  expect(view.dom.querySelector('.cm-math-preview')).toBeNull()
+})
+
+it('opens the same local draft for a typed math fence as for Insert in Visual', async () => {
+  show('Before\n\n\nAfter')
+  view.dispatch({ selection: { anchor: 8 } })
+  for (const char of '$$') view.dispatch(view.state.replaceSelection(char), { userEvent: 'input.type' })
+  const input = await screen.findByRole('textbox', { name: 'LaTeX' })
+  expect(view.state.sliceDoc()).toBe('Before\n\n\nAfter')
+  fireEvent.input(input, { target: { value: 'a +\n\nb' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(input.isConnected).toBe(false))
+  expect(view.state.sliceDoc()).toBe('Before\n\n$$\na +\n\nb\n$$\nAfter')
+  expect(view.state.selection.main.head).toBe(view.state.sliceDoc().indexOf('After'))
+})
+
+it.each(['$$x$$', '$$\na +\n\nb\n$$', '$$\r\nx\r\n$$', '  $$\nx\n  $$  '])('navigates and deletes a whole equation (%j) like a divider', source => {
+  const prefix = 'Before\r\n'
+  const doc = prefix + source + '\r\nAfter'
+  const dom = show(doc)
+  const below = doc.indexOf('After')
+  const above = 'Before'.length
+  for (const [key, from, to] of [['ArrowRight', above, below], ['ArrowLeft', below, above]] as const) {
+    view.dispatch({ selection: { anchor: from } })
+    press(key)
+    const { main } = view.state.selection
+    expect(view.state.sliceDoc(main.from, main.to)).toBe(source.trim())
+    expect(dom.querySelector('.cm-rendered-DisplayMath.cm-selected-block')).toBeTruthy()
+    press(key)
+    expect(view.state.selection.main.empty).toBe(true)
+    expect(view.state.selection.main.head).toBe(to)
+    expect(dom.querySelector('.cm-selected-block')).toBeNull()
+  }
+  view.dispatch({ selection: { anchor: below } })
+  press('Backspace')
+  expect(view.state.sliceDoc()).toBe(doc)
+  press('Backspace')
+  expect(view.state.sliceDoc()).toBe(prefix + 'After')
+})
+
+it.each(['  $$x$$  ', '$$\r\nx\r\n$$', '***'])('skips hidden code fences on either side of %j', block => {
+  const doc = '~~~js\r\none\r\n~~~\r\n' + block + '\r\n~~~\r\ntwo\r\n~~~'
+  show(doc)
+  const above = doc.indexOf('one') + 3
+  const below = doc.indexOf('two')
+  view.dispatch({ selection: { anchor: above } })
+  for (const [key, to] of [['ArrowRight', below], ['ArrowLeft', above]] as const) {
+    press(key)
+    const { from, to: end } = view.state.selection.main
+    expect(view.state.sliceDoc(from, end)).toBe(block.trim())
+    press(key)
+    expect(view.state.selection.main.empty).toBe(true)
+    expect(view.state.selection.main.head).toBe(to)
+  }
+  expect(view.state.sliceDoc()).toBe(doc)
+})
+
+it('keeps an empty paragraph between a code block and an equation reachable', () => {
+  const doc = '~~~\none\n~~~\n\n$$x$$'
+  show(doc)
+  view.dispatch({ selection: { anchor: doc.indexOf('one') + 3 } })
+  press('ArrowRight')
+  expect(view.state.selection.main.empty).toBe(true)
+  expect(view.state.selection.main.head).toBe(doc.indexOf('\n\n') + 1)
+})
+
+it.each(['$$\nx\n$$', '  $$  \nx\n  $$  '])('keeps typing and pasting outside the first and last fences of %j', doc => {
+  show(doc)
+  view.dispatch({ selection: { anchor: doc.length } })
+  view.dispatch(view.state.replaceSelection('Below'), { userEvent: 'input.type' })
+  expect(view.state.sliceDoc()).toBe(doc + '\nBelow')
+  view.dispatch({ selection: { anchor: 0 } })
+  view.dispatch(view.state.replaceSelection('Above'), { userEvent: 'input.paste' })
+  expect(view.state.sliceDoc()).toBe('Above\n' + doc + '\nBelow')
+})
+
+it.each(['Backspace', 'Delete'])('selects an equation at a document boundary before %s removes it', key => {
+  const doc = '$$\nx\n$$'
+  const dom = show(doc)
+  view.dispatch({ selection: { anchor: key === 'Backspace' ? doc.length : 0 } })
+  press(key)
+  expect(view.state.sliceDoc()).toBe(doc)
+  expect(dom.querySelector('.cm-rendered-DisplayMath.cm-selected-block')).toBeTruthy()
+  press(key)
+  expect(view.state.sliceDoc()).toBe('')
+})
+
+it('does not pair a closing math fence or treat TeX as a Markdown list', () => {
+  const doc = '$$\nx\n\n- y\n$'
+  view = new EditorView({ parent: document.body, doc, extensions: markdownEditor, selection: { anchor: doc.length } })
+  view.dispatch(view.state.replaceSelection('$'), { userEvent: 'input.type' })
+  expect(view.state.sliceDoc()).toBe(doc + '$')
+  expect(view.contentDOM.querySelectorAll('.cm-math-line')).toHaveLength(5)
+  expect(view.contentDOM.querySelector('.cm-list-hanging-indent')).toBeNull()
 })
 
 it('keeps a footnote draft local until confirmed and supports multiline text', async () => {
@@ -488,7 +851,6 @@ it.each([['List', '[a, b]'], ['Text', '"02134"']])('does not offer YAML for %s',
 })
 
 it('leaves a list intact when switching to File and blurring', async () => {
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   const doc = '---\nitem: [a, b]\n---\nBody'
   show(doc)
   fireEvent.keyDown(await screen.findByLabelText('Type of item, List'), { key: 'Enter' })

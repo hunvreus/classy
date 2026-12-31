@@ -29,8 +29,12 @@ type ClassyCollabOptions = {
 export function classyCollab(
   ytext: Y.Text,
   awareness: unknown,
-  { undoManager = new Y.UndoManager(ytext) }: ClassyCollabOptions = {},
+  { undoManager }: ClassyCollabOptions = {},
 ): Extension {
+  // An applied update may have a null origin, just like a local edit.
+  undoManager ??= new Y.UndoManager(ytext, {
+    captureTransaction: (transaction) => transaction.local,
+  });
   const ySyncConfig = new YSyncConfig(ytext, awareness, undoManager || null);
   const plugins: Array<Extension> = [
     ySyncFacet.of(ySyncConfig),

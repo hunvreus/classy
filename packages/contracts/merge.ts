@@ -1,10 +1,29 @@
-import { diffChars } from 'diff'
+import { diffChars, diffWordsWithSpace } from 'diff'
 import type * as Y from 'yjs'
 
 type Edit = { from: number, to: number, insert: string }
 
-function edits(base: string, text: string) {
-  const parts = diffChars(base, text, { maxEditLength: 1024 })
+// Y.Text uses UTF-16 offsets but will replace a split surrogate with U+FFFD.
+// Keep the replacement and attribution boundaries on complete code points.
+function splitsPair(text: string, at: number) {
+  const left = text.charCodeAt(at - 1), right = text.charCodeAt(at)
+  return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff
+}
+
+export function toTextReplacement(before: string, after: string) {
+  let start = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) start++
+  if (splitsPair(before, start) || splitsPair(after, start)) start--
+  let end = before.length
+  let next = after.length
+  while (end > start && next > start && before[end - 1] === after[next - 1]) { end--; next-- }
+  if (splitsPair(before, end) || splitsPair(after, next)) { end++; next++ }
+  return { from: start, to: end, oldText: before.slice(start, end), newText: after.slice(start, next) }
+}
+
+function edits(base: string, text: string, unit: 'character' | 'word' = 'character') {
+  const options = { maxEditLength: 1024 }
+  const parts = unit === 'word' ? diffWordsWithSpace(base, text, options) : diffChars(base, text, options)
   if (!parts) return null
   const result: Edit[] = []
   let pos = 0
@@ -44,7 +63,19 @@ export function reconcile(base: string, head: string, local: string) {
 
 export function replacementEdits(before: string, value: string) {
   if (before === value) return []
-  return edits(before, value) ?? [{ from: 0, to: before.length, insert: value }]
+  const span = toTextReplacement(before, value)
+  if (!span.oldText || !span.newText) return [{ from: span.from, to: span.to, insert: span.newText }]
+  const precise = edits(before, value)
+  if (precise) return precise
+
+  // Preserve Yjs anchors on unchanged text even when the character diff
+  // exceeds its budget. Coarser edits are only safe for a known replacement.
+  const words = edits(before, value, 'word')
+  if (!words) return [{ from: span.from, to: span.to, insert: span.newText }]
+  return words.map(({ from, to, insert }) => {
+    const change = toTextReplacement(before.slice(from, to), insert)
+    return { from: from + change.from, to: from + change.to, insert: change.newText }
+  })
 }
 
 export function patchText(target: Y.Text, value: string) {

@@ -2,7 +2,7 @@ import { replacementEdits } from '@classy/contracts/merge'
 import { Compartment, EditorState, Transaction, type Extension, type Text } from '@codemirror/state'
 import { EditorView, placeholder } from '@codemirror/view'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { inlineActions, type InlineRequest } from '@/lib/editor/inline-actions'
+import { closeInline, inlineActions, type InlineRequest } from '@/lib/editor/inline-actions'
 import { markdownTools, type MarkdownExtras } from '@/lib/editor/markdown-tools'
 import { pendingPropertyControls, propertyDocument } from '@/lib/editor/properties'
 import { hasPropertyInput, propertySession, resumeProperties, type PropertySession } from '@/lib/editor/property-session'
@@ -60,6 +60,10 @@ export function DocumentEditor({
   const { slashCommandsEnabled, formattingToolbarEnabled, editorTextSize } = preferences
   const host = useRef<HTMLDivElement>(null)
   const [inline, setInline] = useState<InlineRequest | null>(null)
+  function closePicker() {
+    if (inline) closeInline(inline)
+    setInline(null)
+  }
   const current = useRef({ editable, busy, onEdit, onScrollChange, documentKey })
   current.current = { editable, busy, onEdit, onScrollChange, documentKey }
   const pending = useRef<{ key: string; session: PropertySession } | undefined>(undefined)
@@ -182,7 +186,7 @@ export function DocumentEditor({
   return (
     <main className="min-h-0 flex-1 bg-background">
       <div className="editor-shell min-w-0" data-width="constrained">
-        {markdown && <InlineTools request={inline} close={() => setInline(null)} files={files} />}
+        {markdown && <InlineTools request={inline} close={closePicker} files={files} />}
         <TableMenu editor={view} enabled={markdown && visual && editable}>
           <div ref={host} className={`editor-root editor-size-${editorTextSize}`} />
         </TableMenu>

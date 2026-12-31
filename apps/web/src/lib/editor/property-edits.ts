@@ -1,17 +1,17 @@
 import { encodeProperty, propertyEdit, yamlText, type EditableProperty, type Property, type PropertyValue } from './property-values'
 
-export type PropertyHeader = { source: string; offset: number; length: number }
+export type PropertyHeader = { start: number; source: string; offset: number; length: number }
 export type PropertyPatch = { from: number; to: number; insert: string }
 
 // The snapshot includes both fences. An unchanged prefix alone cannot authorize
 // removal of the header or insertion of a new one.
 export function matchesHeader(base: PropertyHeader, current?: PropertyHeader) {
-  return current ? base.length === current.length && base.offset === current.offset && base.source === current.source
+  return current ? base.start === current.start && base.length === current.length && base.offset === current.offset && base.source === current.source
     : base.length === 0
 }
 
 // Only this module translates YAML-relative spans to document offsets.
-export function propertyEdits({ offset, source, length }: PropertyHeader) {
+export function propertyEdits({ start, offset, source, length }: PropertyHeader) {
   function patch(from: number, to: number, insert: string): PropertyPatch {
     return { from: offset + from, to: offset + to, insert }
   }
@@ -38,7 +38,7 @@ export function propertyEdits({ offset, source, length }: PropertyHeader) {
     },
     remove(row: EditableProperty) {
       const rest = source.slice(0, row.from) + source.slice(row.to)
-      if (!rest.trim()) return { from: 0, to: length, insert: '' }
+      if (!rest.trim()) return { from: start, to: length, insert: '' }
       return patch(row.from, row.to, '')
     },
     move(row: Property, target: Property) {

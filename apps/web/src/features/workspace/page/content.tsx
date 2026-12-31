@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { ReadFeedback, type ReadState } from "@/components/read-feedback";
 import { HttpError } from "@/lib/http";
@@ -48,6 +48,8 @@ export function WorkspaceContent({
   const details = useDetailsPanel(RIGHT_SIDEBAR_STORAGE_KEY, !fileId);
   const [noteLayoutRendered, setNoteLayoutRendered] = useState(false);
   const canManage = data.permissions.canManageWorkspace;
+  // Retain unsent comments across note changes only within this signed-in workspace.
+  const replies = useMemo(() => new Map<string, string>(), [data.workspace.id, noteOptions.user.id]);
 
   useEffect(() => {
     setNoteLayoutRendered(false);
@@ -99,6 +101,7 @@ export function WorkspaceContent({
       <NoteContent
         {...noteOptions}
         key={activeNote.id}
+        replies={replies}
         note={activeNote}
         data={data}
         details={details}

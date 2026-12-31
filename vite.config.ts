@@ -85,7 +85,10 @@ export default defineConfig({
       generateBundle(_, bundle) {
         const assets = ['/', '/assets/logo.svg', '/assets/favicon.svg', '/manifest.webmanifest',
           '/assets/apple-touch-icon.png', '/assets/icon-192.png', '/assets/icon-512.png',
-          ...Object.keys(bundle).filter(path => path.startsWith('assets/')).map(path => '/' + path)]
+          ...Object.keys(bundle)
+            // KaTeX also ships WOFF and TTF copies of each WOFF2 font.
+            .filter(path => path.startsWith('assets/') && !/^assets\/KaTeX_.*\.(woff|ttf)$/.test(path))
+            .map(path => '/' + path)]
         const source = readFileSync('scripts/service-worker.js', 'utf8').replace('PRECACHE', JSON.stringify(assets))
         const hash = createHash('sha256').update(source).update(readFileSync('index.html')).digest('hex')
         this.emitFile({ type: 'asset', fileName: 'sw.js', source: source.replace('BUILD_ID', JSON.stringify(hash)) })

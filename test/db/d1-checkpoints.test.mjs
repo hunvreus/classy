@@ -9,6 +9,7 @@ import * as live from '@/server/collab/invalidation'
 import { drainJobs } from '@/server/jobs/runner'
 import { flushDocState, flushRoomState } from '@/server/collab/state'
 import { reserveFileForNote, uploadReservedFile } from '@/server/files/service'
+import { applyImport } from '@/server/imports/apply'
 import { createQueuedJobRow } from '@/server/jobs/service'
 import { canRewrite } from '@/server/collab/access'
 import { rewriteStoredSource } from '@/server/refs/rewrite'
@@ -236,6 +237,28 @@ describe('Worker transaction concurrency', () => {
     const purge = table === 'notes' ? permanentlyDeleteNoteForUser : permanentlyDeleteFolderForUser
     await expect(purge(admin.id, item.id, workspace.id)).rejects.toMatchObject({ status: 403 })
     expect(sql.prepare(`select id from ${table} where id=?`).get(item.id)).toBeDefined()
+  })
+
+  it('batches interleaved notes by folder while reporting them in input order', async () => {
+    const entries = Array.from({ length: 35 }, (_, i) => {
+      const parentPath = i % 2 ? 'Odd' : 'Even'
+      const name = 'Note' + i
+      const path = parentPath + '/' + name + '.md'
+      return { name, parentPath, path, normalizedPath: path, content: 'Text ' + i }
+    })
+    const batches = vi.spyOn(bindings.DIRECTORY, 'batch')
+    const { allocation } = await applyImport({
+      workspaceId: workspace.id, userId: owner.id, destination: { id: null, path: '' },
+      trigger: 'import', rewriteLinks: false, save: async () => {},
+    }, { attachments: [], warnings: [], linksRewritten: 0, notes: entries })
+    // Each folder takes one creation and two writes capped at 16 notes.
+    expect(batches).toHaveBeenCalledTimes(6)
+    expect(allocation.notes.map(n => n.sourcePath)).toEqual(entries.map(n => n.path))
+    const read = sql.prepare('select name, content, parent_folder_id from notes where id=?')
+    for (const [i, item] of allocation.notes.entries()) {
+      const parent = allocation.folders.find(f => f.name === entries[i].parentPath)
+      expect(read.get(item.id)).toEqual({ name: entries[i].name, content: entries[i].content, parent_folder_id: parent.id })
+    }
   })
 
   it('replans an upload when a folder takes a note name after allocation', async () => {

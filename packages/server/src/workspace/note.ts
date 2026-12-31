@@ -11,7 +11,8 @@ import { initialDocState } from '@/server/collab/snapshot'
 import { writeNoteDocContent } from '@/server/collab/state'
 import { retryUniqueName, runUniqueMutation } from '@/server/db-errors'
 import { recordEvent, type ActivityEvent } from '@/server/events/service'
-import { queueRename, runPendingRename } from '@/server/refs/rename'
+import { queueRename } from '@/server/refs/queue'
+import { runPendingRename } from '@/server/refs/rename'
 import { removeEntryRefs } from '@/server/refs/indexing'
 import { reindexNoteRefs, reconcileTargetRefs } from '@/server/refs/service'
 import {
@@ -121,7 +122,7 @@ export async function moveNoteForUser(userId: string, noteId: string, parentFold
     const name = await availableEntryName(tx, { workspaceId, parentFolderId }, 'note', note.name, note.id)
     const updatedAt = new Date().toISOString()
     await tx.update(notes).set({ parentFolderId, name, updatedAt }).where(eq(notes.id, note.id))
-    await queueRename(tx, { ...note, name }, userActorRef(userId), true)
+    await queueRename(tx, { workspaceId, noteId, name, actor: userActorRef(userId) }, true)
     return { note, name, oldSourceFolderPath, newSourceFolderPath }
   }))
   if (parentFolderId !== note.parentFolderId) {
@@ -129,7 +130,7 @@ export async function moveNoteForUser(userId: string, noteId: string, parentFold
   }
   const oldPath = oldSourceFolderPath ? `${oldSourceFolderPath}/${note.name}` : note.name
   const newPath = newSourceFolderPath ? `${newSourceFolderPath}/${name}` : name
-  await runPendingRename(note.id)
+  await runPendingRename('note', note.id)
 
   await noteEvent(userId, { ...note, parentFolderId }, 'note.moved', {
     name, oldName: note.name, oldParentFolderId: note.parentFolderId, parentFolderId, oldPath, newPath,

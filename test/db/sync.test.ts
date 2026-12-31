@@ -39,10 +39,13 @@ describeDb('account-backed sync', () => {
     const auth = getAuth()
     const session = vi.spyOn(auth.api, 'getSession')
     session.mockResolvedValue({ user, session: { userId: user.id } } as Awaited<ReturnType<typeof auth.api.getSession>>)
-    const app = createSyncApi(disk, async () => undefined, async input => {
-      expect(input.expectedContent).toBe('Initial')
-      await db.update(notes).set({ content: 'Local + peer' }).where(eq(notes.id, note.id))
-      return { status: 'applied' }
+    const app = createSyncApi(disk, {
+      liveText: async () => undefined,
+      async rewrite(input) {
+        expect(input.expectedContent).toBe('Initial')
+        await db.update(notes).set({ content: 'Local + peer' }).where(eq(notes.id, note.id))
+        return { status: 'applied' }
+      },
     })
     try {
       await app.request(file + '/head')
@@ -63,7 +66,7 @@ describeDb('account-backed sync', () => {
   it('binds a device to one note and rechecks workspace and device access on replay', async () => {
     const root = mkdtempSync(join(tmpdir(), 'classy-device-'))
     const disk = volume(root)
-    const app = createSyncApi(disk, async () => undefined)
+    const app = createSyncApi(disk, { liveText: async () => undefined })
     const user = await insertUser()
     const workspace = await insertWorkspace(user.id)
     await insertMember(workspace.id, user.id, 'owner')

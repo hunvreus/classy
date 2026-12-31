@@ -14,7 +14,7 @@ import { protectPendingWork } from "@/lib/pending-work";
 import { waitForEntryWrites } from "../state/tree-state";
 import { RecentWriters } from "./writer-scope";
 import { connectNote } from "./note-connection";
-import { previewFilesChanged } from "@/lib/editor/live-preview";
+import { previewFilesChanged } from "@/lib/editor/property-files";
 
 import type {
   CommentDraft,
@@ -42,14 +42,17 @@ import {
 import { createCommentDraftFromYjsSelection } from "@/features/workspace/editor/comment-drafts";
 import { classyCollab } from "@/vendor/y-codemirror-next/classy-collab";
 
+export type NoteFocusRequest = { noteId: string; dismiss: () => void };
+
 type WorkspaceEditorProps = {
   activeCommentThreadId: string | null;
   commentable: boolean;
   commentDraft: CommentDraft | null;
+  replyBuffer?: { current: string };
   comments: Array<CommentThread>;
   commentScrollTarget: { threadId: string; version: number } | null;
   editable: boolean;
-  focusRequest: { noteId: string; version: number } | null;
+  focusRequest: NoteFocusRequest | null;
   headingRequest?: { fragment: string };
   allowedFileCategories?: Partial<AllowedFileCategories> | null;
   linkFormat: LinkFormatOptions;
@@ -84,6 +87,7 @@ export function WorkspaceEditor({
   activeCommentThreadId,
   commentable,
   commentDraft,
+  replyBuffer,
   comments,
   commentScrollTarget,
   editable,
@@ -149,7 +153,6 @@ export function WorkspaceEditor({
   const { review, dialog } = useDraftReview();
   const rechecking = useRef<string | null>(null);
   const collabIssueRef = useRef<"none" | "offline" | "service">("none");
-  const handledFocusRequestRef = useRef<string | null>(null);
   useEffect(() => {
     onCommentDraftRef.current = onCommentDraft;
   }, [onCommentDraft]);
@@ -196,25 +199,20 @@ export function WorkspaceEditor({
     })) viewRef.current?.dispatch({ effects: previewFilesChanged.of() });
   }, [wikilinkTargets, viewRef]);
 
-  // A request can arrive before or after the live binding. Check the latest
-  // request at paint time so a dismissed request cannot focus a different note.
-  const focusRequestedNote = useEffectEvent((id: string) => {
-    const view = viewRef.current;
-    if (!view || view.state.readOnly || note.id !== id || focusRequest?.noteId !== id) return;
-    const key = `${id}:${focusRequest.version}`;
-    if (handledFocusRequestRef.current === key || isEditableElement(document.activeElement)) return;
-    handledFocusRequestRef.current = key;
-    markPerf("workspace.note.editor-focus", { key });
-    view.dispatch({ selection: { anchor: view.state.doc.length } });
-    view.contentDOM.focus({ preventScroll: true });
-  });
-
+  // Wait for both the new-note request and the live binding. A read-only
+  // snapshot must never consume the request or accept input.
   useEffect(() => {
-    const id = focusRequest?.noteId;
-    if (!id || id !== note.id) return;
-    const frame = requestAnimationFrame(() => focusRequestedNote(id));
+    if (!ready || focusRequest?.noteId !== note.id) return;
+    const frame = requestAnimationFrame(() => {
+      focusRequest.dismiss();
+      const view = viewRef.current;
+      if (!view || view.state.readOnly || isEditableElement(document.activeElement)) return;
+      markPerf("workspace.note.editor-focus", { noteId: note.id });
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      view.contentDOM.focus({ preventScroll: true });
+    });
     return () => cancelAnimationFrame(frame);
-  }, [focusRequest?.noteId, focusRequest?.version, note.id]);
+  }, [focusRequest, note.id, ready, viewRef]);
 
   const headings = useMemo(() => workspaceHeadings(note.workspaceId, note.id), [note.workspaceId, note.id]);
   const buildTools = useCallback((canEdit: boolean) => {
@@ -238,8 +236,6 @@ export function WorkspaceEditor({
     allowedFileCategories, preferences.commentToolbarEnabled, commentable, createCommentDraftFromSelection,
     headings, linkFormat, note.id, note.workspaceId, previews,
   ]);
-  // Keep unsent text through view replacement, scoped to the open composer.
-  const replyBuffer = useMemo(() => ({ current: "" }), [note.id, activeCommentThreadId, commentDraft]);
   const buildComments = useCallback((ydoc: Y.Doc | null) => editorCommentsExtension({
     activeThreadId: activeCommentThreadId,
     canComment: commentable,
@@ -322,11 +318,12 @@ export function WorkspaceEditor({
       },
       reconnect() {
         const view = viewRef.current;
-        if (!view) return;
-        const { anchor, head } = view.state.selection.main;
-        resumeAt.current = {
-          note: noteId, anchor, head, scroll: view.scrollDOM.scrollTop, focused: view.hasFocus,
-        };
+        if (view) {
+          const { anchor, head } = view.state.selection.main;
+          resumeAt.current = {
+            note: noteId, anchor, head, scroll: view.scrollDOM.scrollTop, focused: view.hasFocus,
+          };
+        }
         reconnect();
       },
       bind(state) {
@@ -349,7 +346,6 @@ export function WorkspaceEditor({
         }
         delete view.dom.dataset.offline;
         measurePerf("workspace.note.editor-mounted", "workspace.note.select", { mode, noteId });
-        if (!view.state.readOnly) requestAnimationFrame(() => focusRequestedNote(noteId));
         const saved = resumeAt.current;
         if (saved && mode !== "snapshot") {
           resumeAt.current = null;

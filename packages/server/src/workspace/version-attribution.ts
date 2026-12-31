@@ -1,4 +1,5 @@
 import { lineChanges } from '@classy/contracts/line-changes'
+import type { toTextReplacement } from '@classy/contracts/merge'
 import type { Transaction } from '@/db/operations'
 import { insertBatches } from '@/db/lists'
 import { createHash } from 'node:crypto'
@@ -7,7 +8,6 @@ import { asc, eq } from 'drizzle-orm'
 
 import { noteEditBuffers, noteVersionAttributions, type NoteVersionAttributionPayload } from '@/db/app-schema'
 
-import type { toTextReplacement } from '@/server/collab/rewrite'
 import type { VersionActorInput } from '@/server/workspace/version-types'
 
 const MAX_PREVIEW_TEXT = 64_000

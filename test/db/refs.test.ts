@@ -3,11 +3,12 @@ import * as Y from 'yjs'
 import { and, eq, sql } from 'drizzle-orm'
 
 import { db, closeDatabase } from '@/db'
-import { events, files, notes, noteStates, noteVersions, refs } from '@/db/app-schema'
+import { events, files, folders, jobs, notes, noteStates, noteVersions, refs } from '@/db/app-schema'
 import { userActorRef } from '@/server/actors'
 import { ApiError } from '@/server/api-error'
 import * as live from '@/server/collab/invalidation'
 import { flushDocState, loadOrCreateDocState } from '@/server/collab/state'
+import { drainJobs } from '@/server/jobs/runner'
 import { subscribeWorkspaceEvents } from '@/server/workspace/events'
 import * as indexing from '@/server/refs/indexing'
 import { applyNoteRewrite } from '@/server/refs/rewrite'
@@ -29,6 +30,14 @@ import {
 
 const runDbTests = process.env.RUN_DB_TESTS === '1'
 const describeDb = runDbTests ? describe : describe.skip
+
+async function retryRepair(id: string) {
+  const read = () => db.query.jobs.findFirst({ where: eq(jobs.id, id) })
+  expect(await read()).toMatchObject({ status: 'queued', attempts: 1 })
+  await db.update(jobs).set({ runAt: new Date(0).toISOString() }).where(eq(jobs.id, id))
+  await drainJobs(1, false)
+  expect(await read()).toBeUndefined()
+}
 
 describeDb('refs database integration', () => {
   beforeAll(() => {
@@ -653,6 +662,68 @@ describeDb('refs database integration', () => {
     next.destroy()
   })
 
+  it.each(['move', 'rename'])('recovers an interrupted folder %s after old paths are reused', async action => {
+    const owner = await insertUser()
+    const { id: workspaceId } = await insertWorkspace(owner.id, { config: { links: { path: 'relative' } } })
+    await insertMember(workspaceId, owner.id, 'owner')
+    const parent = await insertFolder(workspaceId, { name: 'Parent' })
+    const old = await insertFolder(workspaceId, { name: 'Old' })
+    const nested = await insertFolder(workspaceId, { name: 'Nested', parentFolderId: old.id })
+    const root = await insertNote(workspaceId, { name: 'Root', content: '[[Old/Nested/Plan]] ![[Old/Nested/map.png]]' })
+    const plan = await insertNote(workspaceId, { name: 'Plan', parentFolderId: nested.id, content: '[[../../Root]]' })
+    const image = await insertFile(workspaceId, { name: 'map.png', parentFolderId: nested.id, path: 'Old/Nested/map.png' })
+    await reindexNoteRefs(root)
+    await reindexNoteRefs(plan)
+    const change = () => action === 'move'
+      ? moveFolderForUser(owner.id, old.id, parent.id, workspaceId)
+      : renameFolderForUser(owner.id, old.id, 'New', workspaceId)
+    const content = async (id: string) => (await db.query.notes.findFirst({ where: eq(notes.id, id) }))?.content
+    await db.run(sql`create trigger interrupt_repair before insert on refs begin select raise(abort, 'Interrupted'); end`)
+    try {
+      await change()
+      expect(await content(root.id)).toBe(root.content)
+    } finally {
+      await db.run(sql`drop trigger interrupt_repair`)
+    }
+    await change()
+    const replacement = await insertFolder(workspaceId, { name: 'Old' })
+    const other = await insertFolder(workspaceId, { name: 'Nested', parentFolderId: replacement.id })
+    await insertNote(workspaceId, { name: 'Plan', parentFolderId: other.id })
+    await insertFile(workspaceId, {
+      name: 'map.png', parentFolderId: other.id, path: 'Old/Nested/map.png', storageKey: id('replacement'),
+    })
+    await insertNote(workspaceId, { name: 'Root', parentFolderId: parent.id })
+    await indexing.reindexWorkspaceRefs(workspaceId)
+    const targets = async () => (await db.query.refs.findMany({ where: eq(refs.workspaceId, workspaceId) }))
+      .map(link => link.targetId).sort()
+    expect(await targets()).toEqual([plan.id, image.id, root.id].sort())
+    await retryRepair('refs.folder:' + old.id)
+    const path = action === 'move' ? 'Parent/Old' : 'New'
+    expect(await content(root.id)).toBe(`[[${path}/Nested/Plan]] ![[${path}/Nested/map.png]]`)
+    expect(await content(plan.id)).toBe(action === 'move' ? '[[../../../Root]]' : plan.content)
+    expect(await targets()).toEqual([plan.id, image.id, root.id].sort())
+  })
+
+  it('rolls back path changes when their repair cannot be enqueued', async () => {
+    const owner = await insertUser()
+    const workspace = await insertWorkspace(owner.id)
+    await insertMember(workspace.id, owner.id, 'owner')
+    const folder = await insertFolder(workspace.id, { name: 'Old' })
+    const file = await insertFile(workspace.id, {
+      name: 'cover.png', path: 'Old/cover.png', parentFolderId: folder.id, state: 'reserved', createdByUserId: owner.id,
+    })
+    await db.run(sql`create trigger reject_repair before insert on jobs when new.queue='refs'
+      begin select raise(abort, 'Job unavailable'); end`)
+    try {
+      await expect(renameFolderForUser(owner.id, folder.id, 'New', workspace.id)).rejects.toThrow()
+      await expect(renameFileForUser(owner.id, file.id, 'hero', workspace.id)).rejects.toThrow()
+      expect(await db.query.folders.findFirst({ where: eq(folders.id, folder.id) })).toMatchObject({ name: 'Old' })
+      expect(await db.query.files.findFirst({ where: eq(files.id, file.id) })).toMatchObject({ path: 'Old/cover.png' })
+    } finally {
+      await db.run(sql`drop trigger reject_repair`)
+    }
+  })
+
   it('notifies once when moving a folder with unchanged links across index batches', async () => {
     const owner = await insertUser({ email: `${id('owner')}@example.com` })
     const workspace = await insertWorkspace(owner.id, {
@@ -1013,7 +1084,7 @@ describeDb('refs database integration', () => {
     expect(links[0]?.rawHref).toBe('New')
   })
 
-  it('completes a rename and updates other notes when a live source is unavailable', async () => {
+  it('repairs available sources immediately and retries an unavailable source by file ID', async () => {
     const owner = await insertUser()
     const workspace = await insertWorkspace(owner.id)
     await insertMember(workspace.id, owner.id, 'owner')
@@ -1030,11 +1101,18 @@ describeDb('refs database integration', () => {
       await renameFileForUser(owner.id, file.id, 'hero', workspace.id)
       expect((await db.query.notes.findFirst({ where: eq(notes.id, unavailable.id) }))?.content).toBe(unavailable.content)
       expect((await db.query.notes.findFirst({ where: eq(notes.id, ready.id) }))?.content).toBe('![[hero.png]]')
-      expect(await db.query.events.findFirst({ where: eq(events.resourceId, unavailable.id) }))
-        .toMatchObject({ type: 'ref.rewrite_conflict', data: { cause: 'unavailable' } })
+      expect(await db.query.events.findFirst({ where: eq(events.resourceId, unavailable.id) })).toBeUndefined()
     } finally {
       rewrite.mockRestore()
     }
+    await insertFile(workspace.id, { name: 'cover.png', storageKey: id('replacement'), createdByUserId: owner.id })
+    await reindexNoteRefs(unavailable)
+    expect(await db.query.refs.findFirst({ where: eq(refs.sourceNoteId, unavailable.id) }))
+      .toMatchObject({ targetId: file.id })
+    await retryRepair('refs.file:' + file.id)
+    expect((await db.query.notes.findFirst({ where: eq(notes.id, unavailable.id) }))?.content).toBe('![Cover](hero.png)')
+    expect(await db.query.events.findFirst({ where: eq(events.resourceId, unavailable.id) }))
+      .toMatchObject({ type: 'ref.rewritten' })
   })
 
   it.each(['initially', 'during the rewrite'])('respects a note locked %s when its target moves', async when => {

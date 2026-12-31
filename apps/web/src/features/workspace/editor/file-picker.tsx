@@ -8,7 +8,7 @@ import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { WorkspaceEntryIcon } from '@/lib/workspace/file-icons'
 import { parentPathFromPath } from '@/lib/workspace/display'
-import { applyInline, type InlineRequest } from '@/lib/editor/inline-actions'
+import { applyInline, validTarget, type InlineRequest } from '@/lib/editor/inline-actions'
 import { CloudUpload } from '@/components/icons'
 import { formatInternalLink, type LinkFormatOptions } from '@/lib/editor/link-format'
 import {
@@ -32,12 +32,13 @@ export function FilePicker({
   categories,
   format,
 }: FilePickerOptions & { request: Extract<InlineRequest, { kind: 'insert' }>; close: () => void }) {
-  const { from, to, doc, view } = request
-  const anchor = useMemo(() => editorRangeAnchor(view, { from, to }), [view, from, to])
+  const { target } = request
+  const { view } = target
+  const anchor = useMemo(() => editorRangeAnchor(view, target), [view, target])
   function save(markdown: string) {
-    const line = doc.lineAt(from)
-    markdown = (from > line.from ? '\n' : '') + markdown + '\n'
-    if (applyInline(request, markdown)) view.focus()
+    const line = target.doc?.lineAt(target.from)
+    markdown = (line && target.from > line.from ? '\n' : '') + markdown + '\n'
+    if (applyInline(target, markdown)) view.focus()
     close()
   }
 
@@ -54,7 +55,8 @@ export function FilePicker({
         select={item => save(formatInternalLink(item, targets, format))}
         onEscape={() => view.focus()} setBusy={setBusy} busy={busy}
         upload={async files => {
-          if (await request.upload(files)) {
+          if (!validTarget(target)) return close()
+          if (await request.upload(files, target.from)) {
             view.focus()
             close()
           }
