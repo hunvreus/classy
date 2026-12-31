@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-31
+
+**Before downgrading a server**, let [file and folder link repairs](docs/features/async.md) finish. Older versions cannot process pending `refs.file` or `refs.folder` jobs. This update requires no database migration.
+
 ### Added
 
 - In Visual, right-click a cell and choose **Delete table**, or select the table with the keyboard and press Backspace or Delete.
