@@ -879,6 +879,9 @@ async function checkEditor() {
     await page.locator('.cm-rendered-DisplayMath .katex-html').waitFor()
     await page.evaluate(() => document.fonts.ready)
     const background = element => element.evaluate(el => getComputedStyle(el).backgroundColor)
+    // Playwright subtracts rounded corner coordinates in Firefox. Read the browser's
+    // dimensions directly so identical blocks at different offsets compare exactly.
+    const rect = element => element.evaluate(el => el.getBoundingClientRect().toJSON())
     const transparent = 'rgba(0, 0, 0, 0)'
     const shape = element => element.evaluate(el => {
       const style = getComputedStyle(el)
@@ -892,18 +895,18 @@ async function checkEditor() {
       const code = page.locator(selector)
       await page.mouse.move(0, 0)
       assert.equal(await background(formula), transparent)
-      const bounds = await formula.boundingBox()
+      const bounds = await rect(formula)
       assert.deepEqual(await shape(formula), await shape(code))
       if (kind === 'DisplayMath') {
-        const block = await code.boundingBox()
+        const block = await rect(code)
         assert.equal(bounds.width, block.width)
         assert.equal(bounds.height, block.height)
-        assert.equal(bounds.height, (await formula.locator('..').boundingBox()).height)
+        assert.equal(bounds.height, (await rect(formula.locator('..'))).height)
       }
       if (await page.evaluate(() => matchMedia('(hover: hover)').matches)) {
         await formula.hover({ position: { x: 4, y: bounds.height / 2 } })
         assert.equal(await background(formula), await background(code))
-        assert.deepEqual(await formula.boundingBox(), bounds)
+        assert.deepEqual(await rect(formula), bounds)
       }
     }
     await page.mouse.move(0, 0)
@@ -1132,7 +1135,7 @@ f(x) &= \int_{-\infty}^{\infty} e^{-x^2} \, dx = \sqrt{\pi} \\
     const between = 'Before\n  ' + equation + '  \nAfter'
     await startBlock(between, 'bubble')
     await equationButton.locator('.katex-html').waitFor()
-    assert.equal((await equationButton.boundingBox()).height, (await equationButton.locator('..').boundingBox()).height)
+    assert.equal((await rect(equationButton)).height, (await rect(equationButton.locator('..'))).height)
     await page.evaluate(pos => window.block.focus(pos), 'Before'.length)
     await checkEquationArrows('Before'.length, between.indexOf('After'))
     await equationButton.click()
