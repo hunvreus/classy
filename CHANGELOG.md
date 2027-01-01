@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.13] - 2027-01-01
+
+Upgrading from v0.1.12 requires no database migration.
+
 ### Added
 
 - Type `[^` in Visual or Markdown to find a footnote by label or text and cite it again.

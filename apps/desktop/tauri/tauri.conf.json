@@ -1,6 +1,6 @@
 {
   "productName": "Classy Editor",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "identifier": "app.classy.desktop",
   "build": { "frontendDist": "dist" },
   "app": {
