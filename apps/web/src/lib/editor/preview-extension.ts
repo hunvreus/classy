@@ -89,8 +89,12 @@ export function editorPreviewExtension(options: EditorPreviewOptions): Extension
 }
 
 async function openPreviewUrl(url: string, context: EditorPreviewOptions['localFileContext']) {
+  if (!isLocalHref(url)) {
+    window.open(url, '_blank', 'noopener,noreferrer')
+    return
+  }
   const extension = /\.([a-z0-9]+)(?:[?#]|$)/i.exec(url)?.[1]
-  if (isLocalHref(url) && extension && fileTypeForExtension(extension.toLowerCase())) {
+  if (extension && fileTypeForExtension(extension.toLowerCase())) {
     try {
       const file = await resolveWorkspaceFile({ ...context, href: url })
       openFilePreview(file.id)
@@ -101,8 +105,7 @@ async function openPreviewUrl(url: string, context: EditorPreviewOptions['localF
     }
     return
   }
-
-  window.open(url, '_blank', 'noopener,noreferrer')
+  toast.error(extension && !/^(md|markdown)$/i.test(extension) ? 'File not found.' : 'Note not found.')
 }
 
 function normalizeUrl(url: string) {

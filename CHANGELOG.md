@@ -4,6 +4,41 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Type `[^` in Visual or Markdown to find a footnote by label or text and cite it again.
+
+### Changed
+
+- **Footnote** inserts a reference and moves the caret to a new definition at the end of the note. You can edit the text alongside other writers. Existing labels and definitions stay in place.
+- In Visual, hover over a raised number to preview the footnote or click it to jump to the text. Each definition has a plain number and **↩** returns to the reference you followed.
+- The Footnote command uses a footnote icon. In Markdown, labels are blue and punctuation is muted.
+
+### Fixed
+
+- In Visual, footnote numbers stay with the preceding word and closing punctuation. The return arrow stays with the end of the footnote on narrow screens.
+- A citation immediately after a wiki embed such as `![[map.png]][^a]` now links to its footnote.
+- Text typed at the end of a shared note stays above a footnote added at the same time. Undo keeps definitions another writer has filled in or cited.
+- Typing after inserting or reusing a footnote undoes separately. In Visual, deleting or replacing the definition text preserves its label, and Enter starts a separate paragraph.
+- You can insert a footnote immediately after inline code. An unfinished label no longer hides the next reference.
+- Typing a footnote label before an existing `]` keeps the label editable. If a collaborator removes the selected footnote, Enter no longer inserts a different one.
+- New footnotes skip labels used by unresolved references. Examples in code and escaped markers leave those labels available.
+- Removing the last reference keeps the definition available for reuse. If two definitions share a label, Classy shows their Markdown until you resolve the conflict.
+- If an unclosed block would hide a new definition, Classy closes the menu, keeps your text and explains the problem.
+- The Insert menu stays open when a collaborator edits a paragraph above it.
+- A collaborator editing above the visible part of a note with Windows line endings can no longer interrupt navigation to a footnote.
+- Moving past a standalone image with the arrow keys preserves it at either end of a note. Typing, pasting or pressing Enter creates a separate line.
+- Double-clicking a word or triple-clicking a table cell keeps its separators intact. Up and Down follow lines within a cell. Pasting a grid with a blank first cell leaves the caret in that cell.
+- Formatting a paragraph between literal dollar signs and an equation leaves both blocks intact. Deleting text inside nested formatting preserves the surrounding Markdown.
+- Unwrapping a quoted code block preserves its quote level. Inline math is unavailable inside code. Shift+Tab can reach Properties from a first-line list.
+- Clicking outside an inline formula or math block saves valid edits and leaves the caret where you clicked. Invalid formulas stay open with an error.
+- Formula drafts survive mode switches and reconnects to the same note. Typing a slash next to a math block or with bold or italic active keeps the formatting intact.
+- A missing offline attachment or a size rejection now opens a review where you can recover your text.
+- The editor picks up changes to edit permission even when the lock stays the same. Opening a comment before its note finishes loading now scrolls to the comment when ready.
+- Reopening a shared note releases the previous editor’s undo listeners. Other people’s edits no longer mark an idle cursor active.
+- In local files, Refresh reloads missing and replaced images. Dropping an attachment while editing a property preserves both edits. Image toolbars stay hidden when no actions are available.
+- Incomplete or escaped wikilinks and literal examples in code no longer open notes. Missing workspace links stay in Classy.
+
 ## [0.1.12] - 2026-12-31
 
 **Before downgrading a server**, let [file and folder link repairs](docs/features/async.md) finish. Older versions cannot process pending `refs.file` or `refs.folder` jobs. This update requires no database migration.

@@ -1,0 +1,24 @@
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -10091,7 +10091,7 @@
+             return this.createDeco(update.view);
+         if (changeTo > -1)
+             return this.updateRange(update.view, deco.map(update.changes), changeFrom, changeTo);
+-        return deco;
++        return update.docChanged ? deco.map(update.changes) : deco;
+     }
+     updateRange(view, deco, updateFrom, updateTo) {
+         for (let r of view.visibleRanges) {
+diff --git a/dist/index.cjs b/dist/index.cjs
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -10096,7 +10096,7 @@
+             return this.createDeco(update.view);
+         if (changeTo > -1)
+             return this.updateRange(update.view, deco.map(update.changes), changeFrom, changeTo);
+-        return deco;
++        return update.docChanged ? deco.map(update.changes) : deco;
+     }
+     updateRange(view, deco, updateFrom, updateTo) {
+         for (let r of view.visibleRanges) {

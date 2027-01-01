@@ -5,14 +5,16 @@ import * as cmState from '@codemirror/state'
 
 import * as cmView from '@codemirror/view'
 import { ySyncFacet, ySyncAnnotation } from './y-sync'
+import { sharedAppend, undoWithAppend } from './y-append'
 import { YRange } from './y-range' // eslint-disable-line
 
 export class YUndoManagerConfig {
   /**
    * @param {Y.UndoManager} undoManager
    */
-  constructor (undoManager) {
+  constructor (undoManager, owned = false) {
     this.undoManager = undoManager
+    this.owned = owned
   }
 
   /**
@@ -32,8 +34,8 @@ export class YUndoManagerConfig {
   /**
    * @return {boolean} Whether a change was undone.
    */
-  undo () {
-    return this.undoManager.undo() != null
+  undo (state) {
+    return undoWithAppend(this.undoManager, state) != null
   }
 
   /**
@@ -76,6 +78,8 @@ class YUndoManagerPluginValue {
     this._beforeChangeSelection = null
 
     this._onStackItemAdded = ({ stackItem, changedParentTypes }) => {
+      const append = this._undoManager.currStackItem?.meta.get(sharedAppend)
+      if (append) stackItem.meta.set(sharedAppend, append)
       // only store metadata if this type was affected
       if (changedParentTypes.has(this.syncConf.ytext) && this._beforeChangeSelection && !stackItem.meta.has(this)) { // do not overwrite previous stored selection
         stackItem.meta.set(this, this._beforeChangeSelection)
@@ -118,6 +122,8 @@ class YUndoManagerPluginValue {
     this._undoManager.off('stack-item-added', this._onStackItemAdded)
     this._undoManager.off('stack-item-popped', this._onStackItemPopped)
     this._undoManager.removeTrackedOrigin(this.syncConf)
+    // Classy can retain the Y.Doc after this view has been closed.
+    if (this.conf.owned) this.conf.undoManager.destroy()
   }
 }
 export const yUndoManager = cmView.ViewPlugin.fromClass(YUndoManagerPluginValue)
@@ -126,7 +132,7 @@ export const yUndoManager = cmView.ViewPlugin.fromClass(YUndoManagerPluginValue)
  * @type {cmState.StateCommand}
  */
 export const undo = ({ state }) => {
-  if (!state.readOnly) state.facet(yUndoManagerFacet).undo()
+  if (!state.readOnly) state.facet(yUndoManagerFacet).undo(state)
   return true
 }
 

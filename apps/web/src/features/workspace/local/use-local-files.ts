@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { Text } from '@codemirror/state'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { pendingMath } from '@/lib/editor/math'
 import { finishPropertyEdit } from '@/lib/editor/properties'
 import { hasPropertyInput } from '@/lib/editor/property-session'
 import { moveLocalHints } from '@/lib/editor/property-hints'
@@ -77,12 +78,17 @@ export function useLocalFiles(disk: Disk, intent?: Intent, close?: CloseRequest)
   }
 
   function hasPendingInput() {
-    return !!editor.current && hasPropertyInput(editor.current.state)
+    const state = editor.current?.state
+    return !!state && (hasPropertyInput(state) || !!pendingMath(state))
   }
 
   async function write(action: 'save' | 'saveAs' | 'attach') {
     const snapshot = text.current
     if (!active || active.text === null || !snapshot) return false
+    if (editor.current && pendingMath(editor.current.state)) {
+      toast.error('Finish or discard the formula in Visual mode before saving.')
+      return false
+    }
     if (action !== 'attach' && hasPendingInput()) {
       toast.error('Finish or discard the property before saving.')
       return false
@@ -235,9 +241,9 @@ export function useLocalFiles(disk: Disk, intent?: Intent, close?: CloseRequest)
       setRefreshed(value => value + 1)
       if (active?.entry) await reload(active.entry, selection)
     }, 'refresh'),
-    edit(value: Text, pendingProperties = false) {
+    edit(value: Text, pendingInput = false) {
       text.current = value
-      void changed(pendingProperties || !active?.text || !value.eq(active.text))
+      void changed(pendingInput || !active?.text || !value.eq(active.text))
     },
     select(entry: Entry, parents: Entry[]) {
       return run(() => load({ entry, parents }))

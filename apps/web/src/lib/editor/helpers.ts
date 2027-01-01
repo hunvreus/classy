@@ -74,8 +74,9 @@ export function isBlockedContext(
   state: EditorState,
   pos: number,
   blockedNodes: ReadonlySet<string> = defaultBlockedNodes,
+  side: -1 | 0 = -1,
 ) {
-  let node = syntaxTree(state).resolveInner(pos, -1)
+  let node = syntaxTree(state).resolveInner(pos, side)
   while (node) {
     if (blockedNodes.has(node.name)) return true
     if (!node.parent) break

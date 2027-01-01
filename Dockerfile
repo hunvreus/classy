@@ -8,6 +8,7 @@ WORKDIR /app
 
 FROM base AS deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches/ patches/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/agent/package.json packages/agent/
 RUN pnpm install --frozen-lockfile
@@ -24,6 +25,7 @@ ENV PORT=3000
 ENV COREPACK_HOME=/app/.corepack
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches/ patches/
 COPY packages/contracts/ packages/contracts/
 COPY packages/agent/package.json packages/agent/
 COPY --from=build /app/.output/public .output/public

@@ -83,6 +83,7 @@
     "@base-ui/react": "^1.9.0",
     "@classy/agent": "workspace:*",
     "@cloudflare/workers-types": "^5.20261211.1",
+    "@codemirror/commands": "^6.10.3",
     "@codemirror/lang-markdown": "^6.5.3",
     "@codemirror/lang-yaml": "^6.1.4",
     "@codemirror/language": "^6.13.1",

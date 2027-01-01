@@ -31,6 +31,7 @@ export function classyCollab(
   awareness: unknown,
   { undoManager }: ClassyCollabOptions = {},
 ): Extension {
+  const ownsUndoManager = undoManager === undefined;
   // An applied update may have a null origin, just like a local edit.
   undoManager ??= new Y.UndoManager(ytext, {
     captureTransaction: (transaction) => transaction.local,
@@ -50,7 +51,7 @@ export function classyCollab(
 
   if (undoManager !== false) {
     plugins.push(
-      yUndoManagerFacet.of(new YUndoManagerConfig(undoManager)),
+      yUndoManagerFacet.of(new YUndoManagerConfig(undoManager, ownsUndoManager)),
       yUndoManager,
       Prec.high(keymap.of(yUndoManagerKeymap)),
       EditorView.domEventHandlers({

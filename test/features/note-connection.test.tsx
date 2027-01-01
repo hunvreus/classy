@@ -3,7 +3,7 @@ import '../fixtures/editor'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createRef, type ComponentProps } from 'react'
-import type { EditorView } from '@codemirror/view'
+import { EditorView } from '@codemirror/view'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
@@ -32,7 +32,6 @@ beforeEach(() => {
   localStorage.setItem('classy-offline-account', 'author')
   vi.useFakeTimers({ now: new Date('2029-12-31T23:59:00Z') })
   vi.stubGlobal('fetch', send)
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
   connect.mockImplementation(() => {})
 })
@@ -44,7 +43,7 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
-function setup(locked = false, client = new QueryClient(), scope: WriterScope | null = null) {
+function setup(locked = false, client = new QueryClient(), scope: WriterScope | null = null, canEditContent = true) {
   const view = createRef<EditorView>()
   const props: ComponentProps<typeof WorkspaceEditor> = {
     view, user, preferences, previews: preferences.previews, linkFormat: { path: 'shortest', syntax: 'markdown' },
@@ -52,11 +51,11 @@ function setup(locked = false, client = new QueryClient(), scope: WriterScope | 
       id: 'note', workspaceId: 'space', name: 'Note', content: 'preview', locked, favorite: false,
       deletedAt: null, deletedBy: null, parentFolderId: null, updatedAt: '', createdAt: '',
       permissions: {
-        canFavorite: true, canComment: true, canEditContent: true, canRename: true, canCreateChildren: false,
+        canFavorite: true, canComment: true, canEditContent, canRename: true, canCreateChildren: false,
         canDuplicate: true, canMove: true, canDelete: true, canShare: true, canLock: true,
       },
     },
-    editable: !locked, commentable: true, wikilinkTargets: [], focusRequest: null, commentDraft: null,
+    editable: canEditContent && !locked, commentable: true, wikilinkTargets: [], focusRequest: null, commentDraft: null,
     activeCommentThreadId: null, commentScrollTarget: null, comments: [],
     onCancelCommentDraft: vi.fn(), onChange: vi.fn(), onCloseCommentThread: vi.fn(), onCollabIssueChange: vi.fn(),
     onCommentDraft: vi.fn(), onDeleteCommentMessage: vi.fn(), onEditCommentMessage: vi.fn(), onPresenceChange: vi.fn(),
@@ -263,6 +262,33 @@ function checkpoint(text: string) {
   doc.destroy()
   return state
 }
+
+it('rechecks permission both ways without a lock change and waits for a fresh token', async () => {
+  const text = 'Read me'
+  const session = { ...writable, initialState: checkpoint(text), initialContent: text }
+  const grant = pending<Response>()
+  send.mockResolvedValueOnce(Response.json({ ...session, locked: true }))
+    .mockReturnValueOnce(grant.promise)
+    .mockResolvedValueOnce(Response.json({ ...session, locked: true }))
+  const { view, props, update } = setup(false, undefined, null, false)
+  await advance()
+  const editor = view.current!
+  expect(editor.state.readOnly).toBe(true)
+  update({ note: { ...props.note, permissions: { ...props.note.permissions, canEditContent: true } }, editable: true })
+  await advance()
+  expect(editor.state.readOnly).toBe(true)
+  expect(connect).not.toHaveBeenCalled()
+  grant.resolve(Response.json(session))
+  await advance()
+  expect(editor.state.readOnly).toBe(false)
+  expect(connect).toHaveBeenCalledOnce()
+  update({ note: props.note, editable: false })
+  expect(editor.state.readOnly).toBe(true)
+  await advance()
+  expect(view.current).toBe(editor)
+  expect(send).toHaveBeenCalledTimes(3)
+  expect(socketAt(0).shouldConnect).toBe(false)
+})
 
 it('keeps the selection and applies intervening edits before attaching the new writer', async () => {
   const text = 'Current\r\nBody'
@@ -594,8 +620,15 @@ it('preserves comment highlights when reopening a large offline insertion', asyn
   store(user.id, 'note', { workspace: 'space', before, text: copy })
   send.mockResolvedValueOnce(Response.json({ ...writable, initialState, initialContent: before, offline: true }))
   const { view, update } = setup()
-  update({ comments: [thread] })
-  await advance(80)
+  const scroll = vi.spyOn(EditorView, 'scrollIntoView')
+  try {
+    update({ comments: [thread], commentScrollTarget: { threadId: thread.id, version: 1 } })
+    expect(scroll).not.toHaveBeenCalledWith(5, { y: 'center' })
+    await advance(80)
+    expect(scroll).toHaveBeenCalledWith(5, { y: 'center' })
+  } finally {
+    scroll.mockRestore()
+  }
   expect(view.current?.state.doc.toString()).toBe(copy)
   expect(view.current?.dom.querySelector('.cm-commentRange')?.textContent).toBe(thread.createdText)
 })

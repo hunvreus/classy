@@ -200,7 +200,7 @@ export function EditorBubbleMenuView({
                     <Icon />
                   </Toggle>
                 ))}
-                <ToolbarButton label="Inline math" onClick={() => toggleInlineMath(view)}>
+                <ToolbarButton label="Inline math" disabled={!state.canFormatMath} onClick={() => toggleInlineMath(view)}>
                   <InlineMath />
                 </ToolbarButton>
                 <ToolbarButton label="Clear inline formatting" onClick={() => clearMarkdownInline(view)}>

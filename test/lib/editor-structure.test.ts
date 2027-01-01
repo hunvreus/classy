@@ -80,7 +80,7 @@ describe('Incremental Visual layout', () => {
   })
 })
 
-describe('Footnote cleanup', () => {
+describe('Footnote references', () => {
   const sentence = 'Text[^1].'
   const after = '\n\nBody\n\n[^1]: Old note'
   const doc = sentence + after
@@ -93,8 +93,11 @@ describe('Footnote cleanup', () => {
     expect(references(paste).notes.get('1')?.uses).toEqual([10])
   })
 
-  it('still cleans up an intentional deletion of the last reference', () => {
-    expect(open(doc).update({ changes, userEvent: 'delete.backward' }).state.sliceDoc()).toBe('\n\nBody')
+  it('keeps the definition available for a reference added concurrently', () => {
+    const removed = open(doc).update({ changes, userEvent: 'delete.backward' }).state
+    expect(removed.sliceDoc()).toBe(after)
+    const reused = removed.update({ changes: { from: 6, insert: '[^1]' }, filter: false }).state
+    expect(references(reused).notes.get('1')?.uses).toEqual([6])
   })
 })
 

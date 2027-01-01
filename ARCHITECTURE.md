@@ -70,7 +70,7 @@ The workspace and CodeMirror keymaps share bindings and labels in `lib/editor/sh
 
 ## Editor coordinates
 
-Visual mode keeps reference definitions and footnotes indexed by the current syntax tree, including definitions outside the viewport. A state field supplies replacements spanning line breaks before CodeMirror computes the viewport. An opening divider only switches to the YAML parser for a closed properties block. HTML previews reconstruct allowed formatting elements from parser events without copying attributes or creating resource elements. The editor never mounts user HTML directly.
+Both editor modes keep reference definitions and footnotes indexed by the current syntax tree, including definitions outside the viewport. A state field supplies replacements spanning line breaks before CodeMirror computes the viewport. An opening divider only switches to the YAML parser for a closed properties block. HTML previews reconstruct allowed formatting elements from parser events without copying attributes or creating resource elements. The editor never mounts user HTML directly.
 
 The Markdown parser pairs standalone `$$` fences across blank lines. A change to a closing fence can invalidate an earlier paragraph within the expression limit. Code and math share fence completion and source line shading. In Visual, standalone equations use the same keyboard selection as dividers. Moving past a formula at the end of a note creates a text line only when the user types.
 
@@ -84,7 +84,15 @@ CodeMirror owns the selection. Each selected cell in a rectangle has a range tha
 
 The Visual table keymap dispatches by selection. Structural commands change only the affected spans so anchors in untouched cells survive. The input filter protects delimiters and paragraph breaks. It uses the destination of each paste or drop to decide how to escape text. A separate selection filter runs after Properties and fenced code have skipped hidden lines. It normalizes the destination without changing Markdown. Both rendering and navigation use the same line ends and list marker boundaries.
 
-Footnote markers and definitions use stable Markdown labels. The syntax tree determines visible numbering. The editor commits a new marker and its definition together, and only removes a definition during a local Visual deletion of all its references with a complete parse. Cut preserves the definition for pasting. A draft stays outside the shared text, follows its source position across peer edits and requires a choice when the same definition changes. Buttons resolve the current definition or first reference on activation.
+Footnote labels are stable Markdown identifiers. The reference index reserves every label, including unresolved citations. Only unique definitions are eligible for rendering or completion. First citation determines the visible number. Completion preserves the definition’s exact marker and checks its target before dispatch. A peer edit inside the query cancels completion. If the selected definition disappears, the user must choose another.
+
+Insertion checks that the marker and appended definition resolve to each other before dispatching one CodeMirror transaction. The caret lands in the definition. Insertion, completion and jumps separate the following typing from the previous undo group in both local and shared files. Deleting a reference leaves the definition intact. Each editor tracks the last reference followed per label, maps it through changes and falls back to the first surviving reference on return.
+
+Shared definitions live in the same Y.Text as the rest of the Markdown. The binding anchors a generated suffix after removing the slash query and before inserting the citation. Yjs 13 orders concurrent inserts at the same origin by ascending client ID. Ordinary edits use Yjs’s 32-bit client ID. The suffix uses a separate clock at that ID plus 2³² so concurrent prose stays above it. Both changes travel in one update. Presence keeps the original client ID. Recheck ordering and saved updates when upgrading Yjs.
+
+Undo tracks the appended text by relative position. An empty, unused definition undoes with its citation. If another writer edits or cites it, undo keeps the definition and its line breaks. This check also applies when Yjs skips an edit that a peer already replaced.
+
+Formula drafts live in the editor state. A reconnect to the same document maps their anchors through the changes since the previous binding and checks the new source before allowing a write. The navigation and close guards count these edits as unsaved until they are committed or discarded.
 
 An editor tracks one open file or code language picker. An unrelated edit maps its target. Overlap, a detached anchor or losing edit access invalidates the request. Unsent comments and replies live in memory in the current workspace, keyed by note and relative selection or thread. Leaving the editor clears the published cursor.
 
@@ -96,9 +104,11 @@ Properties project the leading YAML mapping into a CodeMirror block widget. The 
 
 Unsupported values have read-only YAML previews. Explicit text quoting and device-local hints preserve ambiguous types without adding schema metadata. Hints are document-scoped and yield to incompatible values. The active document supplies file resolution and selection. Desktop availability checks use the same grants as opening the reference. Image bytes load on preview. Remote navigation requires an explicit open action.
 
-In collaborative editors the keyboard shortcuts and browser history events share the same Yjs undo manager. Remote updates stay out of local undo history even when they have no origin label. The sync plugin separates typing from formatting, completion, drops, structural table edits, grid pastes and clearing selected cells.
+In collaborative editors the keyboard shortcuts and browser history events share the same Yjs undo manager. The binding disposes its own manager on detach and leaves a supplied manager with its caller. Remote updates stay out of local undo history even when they have no origin label. Remote changes only refresh local cursor activity when the relative selection changes. The sync plugin separates typing from formatting, completion, drops, structural table edits, grid pastes and clearing selected cells.
 
 CodeMirror, Y.Text and comment anchors use the same UTF-16 positions. Splitting only on LF retains the carriage return in every CRLF pair. The editor hides those carriage returns, groups each pair for cursor movement and adapts new local line breaks to the surrounding text. Remote changes and collaborative undo already carry the original characters. Frontmatter remains part of the shared document. When a UTF-8 byte order mark precedes the opening fence, the Properties range starts after it.
+
+The pnpm patch for `@codemirror/view` maps `MatchDecorator` ranges when edits occur outside the viewport. Otherwise a decoration for a carriage return can land on a line break and interrupt the editor. Remove the patch once an upstream version passes the long CRLF footnote case in `scripts/test/drive-browser.mjs` without it.
 
 ## Account setup
 

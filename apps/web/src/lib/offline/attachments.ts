@@ -6,6 +6,7 @@ import { HttpError } from '@/lib/http'
 import { accountId, uploadsCacheName } from './storage'
 
 type Metadata = { workspaceId: string, format: LinkFormatOptions, alt?: string, reservation?: UploadedFile, link?: string }
+export const missingAttachment = '[Missing attachment]'
 const markerPattern = /<!-- classy-upload:([a-f0-9-]{36}) -->/g
 const path = (note: string, id: string) => '/offline/attachments/' + note + '/' + id
 
@@ -38,7 +39,7 @@ async function attachmentLink(cache: Cache, user: string, note: string, id: stri
   const key = path(note, id)
   const body = await (await cache.match(key))?.formData()
   const file = body?.get('file')
-  if (!body || !(file instanceof File)) throw new Error('Missing offline attachment')
+  if (!body || !(file instanceof File)) return null
   const data = JSON.parse(String(body.get('metadata'))) as Metadata
   if (data.link) return data.link
 
@@ -74,14 +75,17 @@ function attachmentIds(text: string) {
 
 export async function resolveAttachments(user: string, note: string, text: string) {
   const ids = [...attachmentIds(text)]
-  if (!ids.length) return { text, ids }
+  let missing = false
+  if (!ids.length) return { text, ids, missing }
   const cache = await caches.open(uploadsCacheName(user))
   const links = new Map<string, string>()
   for (const id of ids) {
     if (accountId() !== user) throw new Error('Account changed')
-    links.set(id, await attachmentLink(cache, user, note, id))
+    const link = await attachmentLink(cache, user, note, id)
+    if (link === null) missing = true
+    links.set(id, link ?? missingAttachment)
   }
-  return { text: text.replace(markerPattern, (marker, id: string) => links.get(id) ?? marker), ids }
+  return { text: text.replace(markerPattern, (marker, id: string) => links.get(id) ?? marker), ids, missing }
 }
 
 export async function clearAttachments(user: string, note: string, ids: string[], retained = '') {

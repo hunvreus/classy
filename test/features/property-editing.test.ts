@@ -62,7 +62,6 @@ it.each(['Use latest', 'Keep mine'])('retains typing through a concurrent update
 })
 
 it.each(['logo.png', 'https://example.org', 'report.pdf'])('restores %s when an invalid address is dismissed', async value => {
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   show('link: ' + value)
   const field = await screen.findByLabelText('link')
   field.focus()

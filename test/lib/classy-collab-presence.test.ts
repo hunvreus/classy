@@ -34,6 +34,76 @@ afterEach(() => {
 });
 
 describe("classy collab remote presence", () => {
+  it("detaches writer-owned undo listeners on every unmount and leaves caller-owned managers usable", () => {
+    installDom();
+    const doc = new Y.Doc();
+    const text = doc.getText("content");
+    const listeners = () => doc._observers.get("afterTransaction")?.size ?? 0;
+    const baseline = listeners();
+    for (let i = 0; i < 3; i++) {
+      const view = new EditorView({ extensions: classyCollab(text, null) });
+      expect(listeners()).toBeGreaterThan(baseline);
+      view.destroy();
+      expect(listeners()).toBe(baseline);
+    }
+    const undoManager = new Y.UndoManager(text);
+    const view = new EditorView({ extensions: classyCollab(text, null, { undoManager }) });
+    view.destroy();
+    text.insert(0, "Owned outside");
+    undoManager.undo();
+    expect(text.toString()).toBe("");
+    undoManager.destroy();
+    doc.destroy();
+  });
+
+  it("keeps the local cursor idle on unrelated peer edits but reports local typing", () => {
+    const { awareness, text, view } = createEditor();
+    const peer = new Y.Doc();
+    const doc = text.doc!;
+    try {
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+      view.focus();
+      view.dispatch({ selection: { anchor: 1 } });
+      const activity = () => awareness.getLocalState()?.cursor?.activity;
+      const before = activity();
+      expect(before).toBeTypeOf("number");
+      peer.getText("content").insert(text.length, "!");
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
+      expect(activity()).toBe(before);
+      view.dispatch(view.state.replaceSelection("x"), { userEvent: "input.type" });
+      expect(activity()).toBeGreaterThan(before);
+    } finally {
+      view.destroy();
+      awareness.destroy();
+      doc.destroy();
+      peer.destroy();
+    }
+  });
+
+  it.each([
+    ["var(--color-blue-500)", "color-mix(in oklab, var(--color-blue-500) 20%, transparent)"],
+    ["#84cc16", "#84cc1633"],
+    ["unknown", "#30bced33"],
+  ])("derives remote highlights from a supported cursor color (%s)", async (color, expected) => {
+    const { awareness, remotePeers, root, text, view } = createEditor();
+    try {
+      applyRemoteCursor({ awareness, anchor: 33, color, head: 49, name: "Peer", remotePeers, remoteClientId: 2, text });
+      await waitForView();
+      const sample = document.createElement("span");
+      sample.style.backgroundColor = expected;
+      expect(sample.style.backgroundColor).toBeTruthy();
+      expect(root.querySelector<HTMLElement>(".cm-ySelection")?.style.backgroundColor).toBe(sample.style.backgroundColor);
+    } finally {
+      view.destroy();
+      awareness.destroy();
+      text.doc!.destroy();
+      for (const peer of remotePeers.values()) {
+        peer.awareness.destroy();
+        peer.doc.destroy();
+      }
+    }
+  });
+
   it("renders remote selections and carets", async () => {
     const { awareness, remotePeers, root, text, view } = createEditor();
 

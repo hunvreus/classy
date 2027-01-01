@@ -20,6 +20,10 @@ export function hasVisualEmphasis(state: EditorState) {
   return state.field(pending, false) !== undefined
 }
 
+export function hasPendingEmphasis(state: EditorState) {
+  return !!state.field(pending, false)?.markers.length
+}
+
 function closingMarks(state: EditorState, at: number) {
   const markers: string[] = []
   let end = at
@@ -94,9 +98,16 @@ export const visualEmphasis = [
     const start = gap ? from - gap - marker.length : from
     const open = gap ? view.state.sliceDoc(from - gap, from) : marker
     const close = gap ? marker : [...marker].reverse().join('')
+    // A mobile keyboard can send a whole word and the following space together.
+    const word = text.trimEnd()
+    const trailing = text.slice(word.length)
+    const content = gap ? word : word.trimStart()
+    const leading = word.slice(0, word.length - content.length)
+    const insert = leading + open + content + close + trailing
     view.dispatch({
-      changes: { from: start, to, insert: open + text + close },
-      selection: { anchor: start + open.length + text.length },
+      changes: { from: start, to, insert },
+      selection: { anchor: start + insert.length - (trailing ? 0 : close.length) },
+      effects: trailing ? setPending.of({ markers: gap ? markers : markers.slice().reverse(), gap: trailing.length }) : undefined,
       userEvent: 'input.type',
     })
     return true

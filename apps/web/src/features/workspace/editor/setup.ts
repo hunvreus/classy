@@ -1,7 +1,8 @@
 import { propertySession } from '@/lib/editor/property-session'
 import { noteLanguage } from '@/lib/editor/incremental-markdown'
 import { completeFence } from '@/lib/editor/code-fence'
-import { mathSelection } from '@/lib/editor/math'
+import { footnotes } from '@/lib/editor/footnotes'
+import { mathDraft, mathSelection } from '@/lib/editor/math'
 import { preserveLineEndings } from '@/lib/editor/line-endings'
 import { markdown } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
@@ -50,7 +51,9 @@ export const textEditor = [preserveLineEndings, minimalSetup, search({ top: true
 export const markdownEditor = [
   textEditor,
   completeFence,
+  footnotes,
   mathSelection,
+  mathDraft,
   propertySession,
   noteLanguage(markdown({ extensions: markdownExtensions, codeLanguages: languages })),
   baseClassHighlighting,

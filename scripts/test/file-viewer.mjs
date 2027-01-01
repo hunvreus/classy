@@ -340,7 +340,7 @@ export async function verifyFiles({ origin, workspace, handle, a, b, req }) {
         await line.click()
         await page.keyboard.press('End')
         await page.keyboard.insertText(' ![[Pict')
-        await page.locator('.cm-wikilinkMenuItem').filter({ hasText: 'Picture.png' }).first().waitFor()
+        await page.getByRole('listbox', { name: 'Workspace links' }).getByRole('option').filter({ hasText: 'Picture.png' }).first().waitFor()
         await page.keyboard.press('Enter')
         assert.equal(await line.innerText(), '![[Picture.png]] ![[Picture.png]]')
         assert.deepEqual(await line.locator('.cm-wikilink-bracket').allTextContents(), ['![[', ']]', '![[', ']]'])

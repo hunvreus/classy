@@ -1,12 +1,12 @@
 import { lineEnd } from './line-endings'
 import { splitWikilink } from '@classy/contracts/link-target'
 import { syntaxTree } from '@codemirror/language'
-import { EditorSelection, Prec, type EditorState } from '@codemirror/state'
+import { EditorSelection, Prec, EditorState } from '@codemirror/state'
 import { Direction, keymap, type EditorView } from '@codemirror/view'
-import { adjacentLine, blockRange, canEdit, isBlockedContext } from './helpers'
+import { adjacentLine, blockRange, canEdit, isBlockedContext, singleEdit } from './helpers'
 import { inlineMark, type InlineSpan } from './inline-format'
 import { deleteInline } from './inline-delete'
-import { moveAcrossImage, selectedImage } from './file-embed'
+import { imageEdge, moveAcrossImage, selectedImage } from './file-embed'
 import { tableKey } from './table-keys'
 import { referenceHref } from './references'
 import { firstTableCell } from './tables'
@@ -83,6 +83,29 @@ function breakLink(view: EditorView) {
   return true
 }
 
+// The outside caret at a document boundary is temporary. Keep the block
+// on its own line with the first edit, in the same undo step as the text.
+export const blockBoundaryInput = EditorState.transactionFilter.of(tr => {
+  if (!tr.docChanged || !(tr.isUserEvent('input.type') || tr.isUserEvent('input.paste'))) return tr
+  const { doc, selection } = tr.startState
+  const { head, empty } = selection.main
+  if (!empty || selection.ranges.length !== 1) return tr
+  const line = doc.lineAt(head)
+  if (head !== line.from && head !== lineEnd(line)) return tr
+  if (!tr.startState.field(imageEdge)) {
+    if (!line.text.includes('$$')) return tr
+    const block = blockRange(tr.startState, line)
+    if (!block || (head > block.anchor && head < block.head)) return tr
+  }
+  const edit = singleEdit(tr.changes)
+  if (!edit || edit.from !== head || edit.to !== head || !edit.inserted) return tr
+  const before = head === line.from
+  const at = before ? head + edit.inserted : head
+  const edge = before ? at - 1 : at
+  if (tr.newDoc.sliceString(edge, edge + 1) === '\n') return tr
+  return [tr, { changes: { from: at, insert: '\n' }, sequential: true }]
+})
+
 function blockKey(view: EditorView, key: string) {
   const { state } = view
   const { main, ranges } = state.selection
@@ -93,7 +116,17 @@ function blockKey(view: EditorView, key: string) {
   const remove = key === 'Backspace' || key === 'Delete'
   if (remove && !canEdit(state)) return false
   if (main.empty) {
-    if (key === 'Enter') return false
+    if (key === 'Enter') {
+      const side = state.field(imageEdge)
+      if (!side || !canEdit(state)) return false
+      view.dispatch({
+        changes: { from: main.head, insert: '\n' },
+        selection: { anchor: main.head + Number(side === 'after') },
+        scrollIntoView: true,
+        userEvent: 'input.type',
+      })
+      return true
+    }
     // At either end of a note the outside caret shares a position with
     // the widget. Backspace/Delete must still select before removing it.
     if (main.head === (forward ? first.from : lineEnd(first))) {

@@ -89,6 +89,7 @@ function fillGrid(state: EditorState, at: TablePosition, values: string[][]): Tr
     const end = rule.text.trimEnd()
     changes.push({ from: rule.from + end.length, insert: (end.endsWith('|') ? '' : '|') + ' --- |'.repeat(extra) })
   }
+  let inset = 0
   const start = extra ? 0 : row
   const stop = extra ? table.rows.length : Math.min(table.rows.length, row + values.length)
   for (let i = start; i < stop; i++) {
@@ -96,7 +97,9 @@ function fillGrid(state: EditorState, at: TablePosition, values: string[][]): Tr
     const source = values[i - row]
     if (source) {
       for (let j = 0; j < source.length && col + j < cells.length; j++) {
-        changes.push(cellChange(state, cells[col + j], source[j], extra > 0))
+        const change = cellChange(state, cells[col + j], source[j], extra > 0)
+        if (i === row && j === 0 && !source[j].trim()) inset = change.anchor - change.from
+        changes.push(change)
       }
     }
     if (extra) {
@@ -118,7 +121,7 @@ function fillGrid(state: EditorState, at: TablePosition, values: string[][]): Tr
     changes.push({ from: table.to, insert: Text.of(['', ...lines]) })
   }
   const edits = state.changes(changes)
-  const anchor = edits.mapPos(table.rows[row].cells[col].from, -1)
+  const anchor = edits.mapPos(cellAt(at).from, -1) + inset
   return { changes: edits, selection: { anchor }, userEvent: 'input.paste.table' }
 }
 

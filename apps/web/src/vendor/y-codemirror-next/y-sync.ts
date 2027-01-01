@@ -5,6 +5,7 @@ import * as Y from 'yjs'
 import * as cmState from '@codemirror/state' // eslint-disable-line
 import * as cmView from '@codemirror/view' // eslint-disable-line
 import { YRange } from './y-range'
+import { appendText, rememberAppend, sharedAppend } from './y-append'
 
 export class YSyncConfig {
   constructor (ytext, awareness, undoManager) {
@@ -133,9 +134,13 @@ class YSyncPluginValue {
    * @param {cmView.ViewUpdate} update
    */
   update (update) {
-    if (!update.docChanged || (update.transactions.length > 0 && update.transactions[0].annotation(ySyncAnnotation) === this.conf)) {
+    if (!update.docChanged) {
+      // Typing at the destination of a jump is a separate edit, even on a quick return.
+      if (update.selectionSet && update.transactions.some(tr => tr.isUserEvent('select.footnote')))
+        this.conf.undoManager?.stopCapturing()
       return
     }
+    if (update.transactions[0]?.annotation(ySyncAnnotation) === this.conf) return
     const ytext = this.conf.ytext
     // Keep discrete editor commands separate from typing on either side.
     const isolate = update.transactions.some(tr =>
@@ -144,22 +149,23 @@ class YSyncPluginValue {
       tr.isUserEvent('input.table') || tr.isUserEvent('input.paste.table') || tr.isUserEvent('delete.selection.table')
     )
     if (isolate) this.conf.undoManager?.stopCapturing()
-    ytext.doc.transact(() => {
-      /**
-       * This variable adjusts the fromA position to the current position in the Y.Text type.
-       */
-      let adj = 0
+    const append = update.transactions.length === 1 && update.transactions[0].annotation(sharedAppend)
+    ytext.doc.transact(transaction => {
+      // Changes arrive in order. fromB already accounts for preceding edits.
       update.changes.iterChanges((fromA, toA, fromB, toB, insert) => {
-        const insertText = insert.sliceString(0, insert.length, '\n')
-        if (fromA !== toA) {
-          ytext.delete(fromA + adj, toA - fromA)
+        if (fromA !== toA) ytext.delete(fromB, toA - fromA)
+        let value = insert.sliceString(0, insert.length, '\n')
+        if (append && toB > append.from) {
+          // Anchor to the old paragraph, after removing a slash query and
+          // before inserting any citation at that same position.
+          const split = append.from - fromB
+          appendText(transaction, ytext, value.slice(split))
+          value = value.slice(0, split)
         }
-        if (insertText.length > 0) {
-          ytext.insert(fromA + adj, insertText)
-        }
-        adj += insertText.length - (toA - fromA)
+        if (value) ytext.insert(fromB, value)
       })
     }, this.conf)
+    if (append && this.conf.undoManager) rememberAppend(this.conf.undoManager, ytext, append)
     if (isolate) this.conf.undoManager?.stopCapturing()
   }
 

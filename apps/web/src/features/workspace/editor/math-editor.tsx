@@ -19,15 +19,17 @@ export const mathEditor = ViewPlugin.define(view => {
     if (host) destroyWidget(host)
     host = undefined
   }
+  function render() {
+    const draft = view.state.field(mathDraft)
+    if (!draft) return destroy()
+    host ??= document.createElement('div')
+    renderWidget(host, <MathEditor view={view} draft={draft} editable={canEdit(view.state)} />)
+  }
+  render()
   return {
     destroy,
     update({ state, startState }) {
-      const draft = state.field(mathDraft)
-      if (!draft) return destroy()
-      const editable = canEdit(state)
-      if (draft === startState.field(mathDraft, false) && editable === canEdit(startState)) return
-      host ??= document.createElement('div')
-      renderWidget(host, <MathEditor view={view} draft={draft} editable={editable} />)
+      if (state.field(mathDraft) !== startState.field(mathDraft, false) || canEdit(state) !== canEdit(startState)) render()
     },
   }
 })
@@ -54,13 +56,18 @@ function MathEditor({ view, draft, editable }: { view: EditorView; draft: MathDr
     closeMath(view)
     view.focus()
   }
-  async function confirm() {
-    if (disabled) return
-    const failure = await saveMath(view)
+  async function confirm(trigger: 'submit' | 'outside') {
+    const failure = await saveMath(view, { focusEditor: trigger === 'submit' })
     if (failure) {
       setError(failure)
       input.current?.focus({ preventScroll: true })
     }
+  }
+
+  function dismiss() {
+    if (!view.dom.isConnected || view.state.field(mathDraft, false) !== draft) return
+    if (value === draft.original) closeMath(view)
+    else void confirm('outside')
   }
 
   return (
@@ -84,9 +91,21 @@ function MathEditor({ view, draft, editable }: { view: EditorView; draft: MathDr
           if (!event.isComposing) cancel()
         }}
         onInteractOutside={event => {
-          if (value !== draft.original || (event.target instanceof Element && event.target.closest('.cm-math-preview'))) {
+          if (event.target instanceof Element && event.target.closest('.cm-math-preview')) {
             event.preventDefault()
+            return
           }
+          const { originalEvent } = event.detail
+          if (!('pointerType' in originalEvent)) {
+            // Changing focus alone must not submit an edit.
+            if (value !== draft.original) event.preventDefault()
+            return
+          }
+          event.preventDefault()
+          // Touch places the native caret before CodeMirror receives selectionchange.
+          // Closing the preview earlier would restore the old caret.
+          if (originalEvent.pointerType === 'touch' && view.hasFocus) requestAnimationFrame(dismiss)
+          else dismiss()
         }}
       >
         <Field
@@ -111,7 +130,7 @@ function MathEditor({ view, draft, editable }: { view: EditorView; draft: MathDr
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.key !== 'Enter' || (event.shiftKey && block)) return
             event.preventDefault()
-            void confirm()
+            void confirm('submit')
           }}
         />
         <FieldError id={errorId} role="status" className="text-xs wrap-anywhere">{message}</FieldError>
@@ -123,7 +142,7 @@ function MathEditor({ view, draft, editable }: { view: EditorView; draft: MathDr
             </a>
           </Button>
           <Button type="button" size="sm" variant="ghost" className="pointer-coarse:h-9" onClick={cancel}>Cancel</Button>
-          <Button type="button" size="sm" className="pointer-coarse:h-9" disabled={disabled} onClick={confirm}>Done</Button>
+          <Button type="button" size="sm" className="pointer-coarse:h-9" disabled={disabled} onClick={() => void confirm('submit')}>Done</Button>
         </div>
       </PopoverContent>
     </Popover>

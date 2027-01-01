@@ -57,10 +57,21 @@ export function deleteInline(view: EditorView, spans: InlineSpan[], forward: boo
       return true
     }
     if (forward ? head !== from && head !== start : head !== to && head !== end) continue
-    const text = state.sliceDoc(start, end)
-    const left = forward ? start : start + findClusterBreak(text, text.length, false)
-    const right = forward ? start + findClusterBreak(text, 0, true) : end
-    if (right - left < text.length && head === (forward ? start : end)) continue
+    // A nested opener or closer can sit immediately inside this marker.
+    // Step through it before choosing the grapheme. visibleDeletion removes
+    // all enclosing pairs that would be empty after the edit.
+    let inner = forward ? start : end
+    for (;;) {
+      const child = spans.find(s => forward ? s.from === inner : s.to === inner)
+      if (!child || child.start >= child.end) break
+      const next = forward ? child.start : child.end
+      if (next === inner) break
+      inner = next
+    }
+    const text = forward ? state.sliceDoc(inner, end) : state.sliceDoc(start, inner)
+    const left = forward ? inner : start + findClusterBreak(text, text.length, false)
+    const right = forward ? inner + findClusterBreak(text, 0, true) : inner
+    if (left === right || (right - left < end - start && head === inner)) continue
     const changes = visibleDeletion(left, right, spans)
     if (!changes.length) return false
     view.dispatch({

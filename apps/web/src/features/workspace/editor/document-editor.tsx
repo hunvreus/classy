@@ -1,7 +1,8 @@
 import { replacementEdits } from '@classy/contracts/merge'
-import { Compartment, EditorState, Transaction, type Extension, type Text } from '@codemirror/state'
+import { ChangeSet, Compartment, EditorState, Transaction, type Extension, type Text } from '@codemirror/state'
 import { EditorView, placeholder } from '@codemirror/view'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { pendingMath, resumeMath } from '@/lib/editor/math'
 import { closeInline, inlineActions, type InlineRequest } from '@/lib/editor/inline-actions'
 import { markdownTools, type MarkdownExtras } from '@/lib/editor/markdown-tools'
 import { pendingPropertyControls, propertyDocument } from '@/lib/editor/properties'
@@ -40,7 +41,7 @@ type Props = {
   preferences: Pick<EditorPreferences, 'slashCommandsEnabled' | 'formattingToolbarEnabled' | 'editorTextSize'>
   tools?: (canEdit: boolean) => EditorTools
   files?: FilePickerOptions
-  onEdit?: (text: Text, pendingProperties: boolean) => void
+  onEdit?: (text: Text, pendingInput: boolean) => void
   onScrollChange: ScrollChange
 }
 
@@ -48,6 +49,26 @@ const useClientLayoutEffect = typeof window === 'undefined' ? useEffect : useLay
 const access = new Compartment()
 const source = new Compartment()
 type Binding = 'snapshot' | 'live' | 'locked'
+type PendingInput = {
+  key: string
+  doc: Text
+  properties?: PropertySession
+  math?: ReturnType<typeof pendingMath>
+}
+
+function resumeInput(pending: PendingInput, doc: Text | string) {
+  const { doc: before, properties, math } = pending
+  const extensions: Extension[] = properties ? [resumeProperties(properties)] : []
+  if (math) {
+    const changes = ChangeSet.of(replacementEdits(before.toString(), doc.toString()), before.length, '\n')
+    extensions.push(resumeMath(math, changes))
+  }
+  return extensions
+}
+
+function hasPendingInput(state: EditorState) {
+  return hasPropertyInput(state) || !!pendingMath(state)
+}
 
 // Temporary disk operations block edits without taking focus away from the document.
 function editorAccess(editable: boolean, busy: boolean, pending = false) {
@@ -66,7 +87,7 @@ export function DocumentEditor({
   }
   const current = useRef({ editable, busy, onEdit, onScrollChange, documentKey })
   current.current = { editable, busy, onEdit, onScrollChange, documentKey }
-  const pending = useRef<{ key: string; session: PropertySession } | undefined>(undefined)
+  const pending = useRef<PendingInput | undefined>(undefined)
   // A locked binding still owns its edits until it is replaced. An
   // intermediate snapshot must never overwrite that session.
   const binding = useRef<Binding>('snapshot')
@@ -93,12 +114,14 @@ export function DocumentEditor({
   useClientLayoutEffect(() => {
     const parent = host.current!
     let stop: (() => void) | undefined
-    function retainProperties() {
+    function retainInput() {
       const state = view.current?.state
       if (!state || binding.current === 'snapshot') return
       const key = state.facet(propertyDocument)
       const session = state.field(propertySession, false)
-      pending.current = key && session && (session.edits.size || session.draft) ? { key, session } : undefined
+      const properties = session && (session.edits.size || session.draft) ? session : undefined
+      const math = pendingMath(state)
+      pending.current = key && (properties || math) ? { key, doc: state.doc, properties, math } : undefined
     }
     const disconnect = connect({
       open(doc, { mode, extensions = [] }) {
@@ -117,9 +140,9 @@ export function DocumentEditor({
           ] })
           return editor
         }
-        retainProperties()
+        retainInput()
         if (pending.current?.key !== current.current.documentKey) pending.current = undefined
-        const resume = !snapshot && pending.current ? resumeProperties(pending.current.session) : []
+        const resume = snapshot ? undefined : pending.current
         if (!snapshot) pending.current = undefined
         const selection = view.current?.state.selection.main
         const state = EditorState.create({
@@ -130,15 +153,15 @@ export function DocumentEditor({
           },
           extensions: [
             configure.of(mode),
-            resume,
+            resume ? resumeInput(resume, doc) : [],
             editorTooltips(),
             access.of(permissions),
             EditorView.theme({}, { dark: document.documentElement.classList.contains('dark') }),
             EditorView.updateListener.of(update => {
               const { onEdit } = current.current
               if (onEdit) {
-                const pending = hasPropertyInput(update.state)
-                if (update.docChanged || pending !== hasPropertyInput(update.startState)) onEdit(update.state.doc, pending)
+                const pending = hasPendingInput(update.state)
+                if (update.docChanged || pending !== hasPendingInput(update.startState)) onEdit(update.state.doc, pending)
               }
               if (update.transactions.some(transaction => transaction.isUserEvent('select.image'))) setInline(null)
             }),
@@ -166,7 +189,7 @@ export function DocumentEditor({
     })
     return () => {
       stop?.()
-      retainProperties()
+      retainInput()
       setInline(null)
       binding.current = 'snapshot'
       view.current?.destroy()

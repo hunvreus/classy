@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 import type { JournalFailure } from '@/lib/offline/journal'
-import type { ReviewDraft } from '@/lib/offline/drafts'
+import { missingAttachment } from '@/lib/offline/attachments'
+import type { ReviewDraft, ReviewReason } from '@/lib/offline/drafts'
 import { copyToClipboard } from '../notes/export'
 
 const journalMessages: Record<JournalFailure, string> = {
@@ -59,13 +60,13 @@ export function draftNotices(noteId: string) {
 type Review = {
   current: string
   local: string
-  readOnly: boolean
+  reason?: ReviewReason
   finish: (text: string | null) => void
 }
 
 export function useDraftReview() {
   const [request, setRequest] = useState<Review | null>(null)
-  const review = useCallback((signal: AbortSignal): ReviewDraft => (current, local, readOnly = false) => {
+  const review = useCallback((signal: AbortSignal): ReviewDraft => (current, local, reason) => {
     if (signal.aborted) return Promise.resolve(null)
     return new Promise(resolve => {
       const cancel = () => finish(null)
@@ -75,15 +76,17 @@ export function useDraftReview() {
         resolve(text)
       }
       signal.addEventListener('abort', cancel)
-      setRequest({ current, local, readOnly, finish })
+      setRequest({ current, local, reason, finish })
     })
   }, [])
 
   return { review, dialog: request && <DraftReview {...request} /> }
 }
 
-function DraftReview({ current, local, readOnly, finish }: Review) {
+function DraftReview({ current, local, reason, finish }: Review) {
   const [edited, setEdited] = useState(local)
+  const readOnly = reason === 'read-only'
+  const unresolved = (reason === 'attachment' && edited.includes(missingAttachment)) || (reason === 'size' && edited === local)
   const error = !readOnly && driveText.safeParse(edited).error?.issues[0]?.message
   return (
     <Dialog open onOpenChange={open => { if (!open) finish(null) }}>
@@ -93,7 +96,12 @@ function DraftReview({ current, local, readOnly, finish }: Review) {
           <DialogDescription>
             {readOnly
               ? 'This note is read-only. You can copy your changes and keep them on this device.'
-              : 'Edit your offline copy to combine both versions. Keeping the current document discards your offline copy.'}
+              : <>
+                {reason === 'attachment' && `An attachment is missing on this device. Replace ${missingAttachment} with a link or remove it and reattach the file after publishing. `}
+                {reason === 'size' && 'The server rejected this copy because it was too large. Shorten it before publishing. '}
+                {!reason && 'Edit your offline copy to combine both versions. '}
+                Keeping the current document discards your offline copy.
+              </>}
           </DialogDescription>
         </DialogHeader>
         <label className="grid gap-2">
@@ -117,7 +125,7 @@ function DraftReview({ current, local, readOnly, finish }: Review) {
             <>
               <Button variant="ghost" onClick={() => finish(null)}>Later</Button>
               <Button variant="outline" onClick={() => finish(current)}>Keep current</Button>
-              <Button disabled={!!error} onClick={() => finish(edited)}>Publish edited copy</Button>
+              <Button disabled={!!error || unresolved} onClick={() => finish(edited)}>Publish edited copy</Button>
             </>
           )}
         </DialogFooter>

@@ -9,7 +9,8 @@ import { refreshMedia } from './cache'
 import { assertCurrent, finish, read, store, writerLock, type Draft } from './journal'
 import { accountId, draftKey } from './storage'
 
-export type ReviewDraft = (current: string, local: string, readOnly?: boolean) => Promise<string | null>
+export type ReviewReason = 'read-only' | 'attachment' | 'size'
+export type ReviewDraft = (current: string, local: string, reason?: ReviewReason) => Promise<string | null>
 
 export async function replay(user: string, note: string, initialState: string, review?: ReviewDraft) {
   if (!read(user, note)) return
@@ -39,16 +40,21 @@ function merge(draft: Draft, local: string, current: string, initialState: strin
 type Publication = Draft & { pending: NonNullable<Draft['pending']> }
 
 async function prepare(
-  user: string, note: string, draft: Draft, current: Snapshot, initialState: string, review?: ReviewDraft,
+  user: string, note: string, draft: Draft, current: Snapshot, initialState: string, review?: ReviewDraft, tooLarge = false,
 ): Promise<Publication | null> {
   if (draft.pending) return { ...draft, pending: draft.pending }
   const local = await resolveAttachments(user, note, draft.text)
   assertCurrent(user, note, draft)
   const attachments = [...new Set([...(draft.attachments ?? []), ...local.ids])]
   const merged = merge(draft, local.text, current.text, initialState)
-  const manual = merged === null || (merged !== current.text && !driveText.safeParse(merged).success)
-  if (manual && !review) throw new Error('Review required')
-  const text = manual ? await review?.(current.text, merged ?? local.text) : merged
+  const reason = local.missing ? 'attachment' : tooLarge ? 'size' : undefined
+  const manual = !!reason || merged === null || (merged !== current.text && !driveText.safeParse(merged).success)
+  let text = merged
+  if (manual) {
+    if (!review) throw new Error('Review required')
+    const copy = merged ?? local.text
+    text = reason ? await review(current.text, copy, reason) : await review(current.text, copy)
+  }
   if (text == null) throw new Error('Draft retained')
   assertCurrent(user, note, draft)
   if (text === current.text) {
@@ -74,7 +80,7 @@ async function submit(user: string, note: string, draft: Publication) {
   // must leave the immutable request intact for the next attempt.
   function rejected() {
     assertCurrent(user, note, draft)
-    store(user, note, { ...draft, attachments, pending: undefined })
+    return store(user, note, { ...draft, attachments, pending: undefined })
   }
 
   assertCurrent(user, note, draft)
@@ -83,9 +89,10 @@ async function submit(user: string, note: string, draft: Publication) {
     headers: { 'X-Classy-Account': user, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'edit', op, base, text }),
   }).catch((error: unknown) => {
-    if (error instanceof HttpError && error.status === 413) rejected()
+    if (error instanceof HttpError && error.status === 413) return { rejected: rejected(), error }
     throw error
   })
+  if ('rejected' in receipt) return receipt
   if (receipt.conflict) {
     rejected()
     throw new Error('Document changed during review')
@@ -99,14 +106,22 @@ async function publish(user: string, note: string, initialState: string, draft: 
     headers: { 'X-Classy-Account': user }, cache: 'no-store',
   })
   let current = await head()
+  let tooLarge = false
 
   // Finish a prior attempt first. Any later edits are relative to its local
   // copy, which excludes changes incorporated from other writers.
   while (true) {
     assertCurrent(user, note, draft)
-    const ready = await prepare(user, note, draft, current, initialState, review)
+    const ready = await prepare(user, note, draft, current, initialState, review, tooLarge)
     if (!ready) return true
     const result = await submit(user, note, ready)
+    if ('rejected' in result) {
+      if (!review || tooLarge) throw result.error
+      tooLarge = true
+      draft = result.rejected
+      current = await head()
+      continue
+    }
     assertCurrent(user, note, ready)
     const { op, base, text, attachments, local } = ready.pending
     if (current.rev < result.rev && (result.rev > base + 1 || ready.op !== op)) {

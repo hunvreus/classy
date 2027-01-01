@@ -21,7 +21,6 @@ let local: Y.Doc
 let peer: Y.Doc
 
 function openNote(doc = '---\ntitle: Alice\n---\nBody', extra: Extension = []) {
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   local = new Y.Doc()
   peer = new Y.Doc()
   const content = local.getText('content')

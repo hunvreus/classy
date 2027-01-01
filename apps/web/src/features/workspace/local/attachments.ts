@@ -1,3 +1,7 @@
+import { replacementEdits } from '@classy/contracts/merge'
+import { ChangeSet } from '@codemirror/state'
+import { finishPropertyEdit } from '@/lib/editor/properties'
+import { hasPropertyInput } from '@/lib/editor/property-session'
 import { propertyFiles } from '@/lib/editor/property-files'
 import { syntaxTree } from '@codemirror/language'
 import { EditorView } from '@codemirror/view'
@@ -43,7 +47,18 @@ export function insertLocal(
   to = from,
 ) {
   if (!canEdit(view.state)) return
+  const before = view.state.doc
+  if (hasPropertyInput(view.state) && !finishPropertyEdit(view)) {
+    toast.error('Resolve the property edit before inserting a file.')
+    return
+  }
   const doc = view.state.doc
+  if (before !== doc) {
+    // The drop was measured before committing the property above it.
+    const changes = ChangeSet.of(replacementEdits(before.toString(), doc.toString()), before.length, '\n')
+    from = changes.mapPos(from, 1)
+    to = changes.mapPos(to, 1)
+  }
   void attach(source, paths => {
     if (!view.dom.isConnected || view.state.doc !== doc) {
       toast.error('The note changed. Insert the file again.')
@@ -59,7 +74,9 @@ export function insertLocal(
   })
 }
 
-export function attachmentTools(disk: Disk, id: string | undefined, attach: LocalFiles['attach'], open: (path: string) => void) {
+export function attachmentTools(
+  disk: Disk, id: string | undefined, attach: LocalFiles['attach'], open: (path: string) => void, revision = 0,
+) {
   return [
     filePicker.of(true),
     propertyFiles.of({
@@ -72,7 +89,7 @@ export function attachmentTools(disk: Disk, id: string | undefined, attach: Loca
         if (!id || !path || path.startsWith('/') || /[:\\\0]/.test(path)) return
         return {
           kind: 'file', id, path, label: path.split('/').at(-1)!, url: path, contentType: imageType(path),
-          local: { available: () => disk.referenceAvailable(id, path), load: async () => (await disk.reference(id, path)).file, open: () => open(path) },
+          local: { revision, available: () => disk.referenceAvailable(id, path), load: async () => (await disk.reference(id, path)).file, open: () => open(path) },
         }
       },
     }),
@@ -82,7 +99,7 @@ export function attachmentTools(disk: Disk, id: string | undefined, attach: Loca
       if (!id || !path || !contentType) return
       return {
         kind: 'file', id, path, label: path.split('/').at(-1)!, url, contentType,
-        local: { load: async () => (await disk.reference(id, path)).file, open: () => open(path) },
+        local: { revision, load: async () => (await disk.reference(id, path)).file, open: () => open(path) },
       }
     }),
     EditorView.updateListener.of(({ transactions, view }) => {

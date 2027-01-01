@@ -1,22 +1,30 @@
 // @vitest-environment jsdom
 import '../fixtures/editor'
-import { toggleInlineMath } from '@/lib/editor/markdown-commands'
+import { deleteGroupBackward, deleteToLineStart, selectLineStart, undo } from '@codemirror/commands'
+import { formatMarkdownBlock, toggleInlineMath } from '@/lib/editor/markdown-commands'
+import { markdownTools } from '@/lib/editor/markdown-tools'
 import { lineEnd } from '@/lib/editor/line-endings'
 import { addProperty, propertyDocument } from '@/lib/editor/properties'
 import { EditorView } from '@codemirror/view'
 import { Compartment, EditorState } from '@codemirror/state'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { fireEvent, waitFor, screen } from '@testing-library/react'
+import { editorBubbleMenuExtension } from '@/features/workspace/editor/bubble-menu'
+import { hoverImage } from '@/lib/editor/file-embed'
+import { insertFootnote } from '@/lib/editor/footnotes'
 import { markdownEditor } from '@/features/workspace/editor/setup'
 import { livePreview } from '@/lib/editor/live-preview'
 import { previewFilesChanged } from '@/lib/editor/property-files'
-import { markdownLinkAt } from '@/lib/editor/references'
+import { toast } from 'sonner'
+import { editorPreviewExtension } from '@/lib/editor/preview-extension'
+import { wikilinkExtension } from '@/lib/editor/wikilinks'
+import { listenForPreviews } from '@/lib/files/viewer'
+import { markdownLinkAt, references } from '@/lib/editor/references'
 import { slashCommandsWithTrigger } from '@/lib/editor/slash-commands'
 
+HTMLElement.prototype.scrollIntoView ??= () => {}
+
 let view: EditorView
-beforeEach(() => {
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-})
 
 function show(doc: string) {
   view = new EditorView({
@@ -25,7 +33,7 @@ function show(doc: string) {
   expect(view.state.doc.toString()).toBe(doc)
   return view.contentDOM
 }
-afterEach(() => { view.destroy(); vi.unstubAllGlobals() })
+afterEach(() => view.destroy())
 
 it('shows the same wikilink alias in a heading as in the outline', () => {
   const dom = show('# [[Folder/| | | --- | --- | Data|Report]]\n\n[[Note|A | B]]')
@@ -50,6 +58,43 @@ it.each(['# ', '## ', '> ', '-   ', '1.  ', '- [ ] ', '> - [x] '])(
     }
   },
 )
+
+it.each([
+  ['[[Page]]', '/page'],
+  ['[[Page|Alias]]', '/page'],
+  ['[[Page', null],
+  ['\\[[Page]]', null],
+  ['`[[Page]]`', null],
+  ['```\n[[Page]]\n```', null],
+  ['[Page](Page.md#Details)', '/page#Details'],
+  ['[Page](missing-note.md)', 'missing'],
+  ['[Page](missing-note)', 'missing'],
+  ['[Page](https://example.org/)', 'external'],
+] as const)('only follows a complete, active link in %j', (doc, target) => {
+  const navigate = vi.fn()
+  const stop = listenForPreviews('space', navigate)
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const error = vi.spyOn(toast, 'error')
+  const targets = () => [{ id: 'p', kind: 'note' as const, label: 'Page', path: '', url: '/page', description: '' }]
+  const previews = { markdown: true, files: true, links: true, notes: true }
+  const localFileContext = { noteId: 'p', workspaceId: 'space' }
+  view = new EditorView({
+    doc, parent: document.body,
+    extensions: [markdownEditor, wikilinkExtension(targets), editorPreviewExtension({ targets, previews, localFileContext })],
+  })
+  try {
+    vi.spyOn(view, 'posAtCoords').mockReturnValue(doc.indexOf('Page') + 1)
+    fireEvent.mouseDown(view.contentDOM, { ctrlKey: true })
+    expect(open.mock.calls.map(([url]) => url)).toEqual(target === 'external' ? ['https://example.org/'] : [])
+    expect(navigate.mock.calls.map(([path]) => path)).toEqual(target?.startsWith('/') ? [target] : [])
+    if (target === 'missing') expect(error).toHaveBeenCalledWith('Note not found.')
+    else expect(error).not.toHaveBeenCalled()
+  } finally {
+    stop()
+    open.mockRestore()
+    error.mockRestore()
+  }
+})
 
 it('renders adjacent wiki aliases, ordinary links and emphasis in document order', () => {
   const dom = show('[[One|**First**]][[Two]] [Third](/third) [[Four|*Last*]]')
@@ -95,11 +140,437 @@ it('resolves full, collapsed and shortcut references and numbered footnotes', ()
   expect(dom.querySelector('.cm-image-embed')?.getAttribute('aria-label')).toContain('Alt')
   const footnote = dom.querySelector<HTMLButtonElement>('.cm-footnote')!
   expect(footnote.textContent).toBe('1')
-  footnote.click()
-  view.dom.querySelector<HTMLButtonElement>('.cm-footnote-editor button')!.click()
-  expect(view.state.selection.main.head).toBe(view.state.doc.toString().lastIndexOf('[^a]'))
-  dom.querySelector<HTMLButtonElement>('.cm-footnote-number')!.click()
+  expect(footnote.title).toBe('Some text.')
+  fireEvent.click(footnote)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(view.hasFocus).toBe(true)
+  expect(view.state.selection.main.head).toBe(view.state.doc.toString().indexOf('Some text.'))
+  expect(dom.querySelector('.cm-footnote-number')?.tagName).toBe('SPAN')
+  const back = screen.getByRole('button', { name: 'Return to reference 1' })
+  expect(back.title).toBe('Return to reference')
+  back.click()
   expect(view.state.selection.main.head).toBe(view.state.doc.toString().indexOf('[^a]'))
+})
+
+it('keeps a citation separate from the preceding wiki embed and ordinary reference images', () => {
+  const doc = '![[map.png|Map]][^a]. ![Photo][pic] `![[image]][^a]`\n\n[pic]: photo.png\n\n[^a]: Route'
+  const dom = show(doc)
+  expect(dom.querySelectorAll('.cm-image-embed')).toHaveLength(2)
+  expect(markdownLinkAt(view.state, doc.indexOf('Photo'))?.url).toBe('photo.png')
+  expect(references(view.state).notes.get('a')?.uses).toEqual([doc.indexOf('[^a]')])
+  const ref = screen.getByRole('button', { name: 'Footnote 1' })
+  expect(ref.closest('.cm-footnote-citation')?.querySelector('.cm-image-embed')).toBeNull()
+  ref.click()
+  expect(view.state.selection.main.head).toBe(doc.indexOf('Route'))
+  screen.getByRole('button', { name: 'Return to reference 1' }).click()
+  expect(view.state.selection.main.head).toBe(doc.indexOf('[^a]'))
+  expect(view.state.sliceDoc()).toBe(doc)
+})
+
+it('keeps a footnote literal when inline code spans a wiki embed delimiter', () => {
+  const dom = show('![[a `b]][^a]`\n\n[^a]: Note')
+  expect(references(view.state).notes.get('a')?.uses).toEqual([])
+  expect(dom.querySelector('.cm-footnote')).toBeNull()
+  expect(dom.querySelector('.cm-embed-label')).toBeNull()
+  expect(dom.querySelector('.tok-inline-code')?.textContent).toBe('b]][^a]')
+})
+
+it('requires an unescaped wiki closing delimiter before a citation', () => {
+  const doc = '![[odd\\]][^a]\n\n![[even\\\\]][^a]\n\n[^a]: Note'
+  const dom = show(doc)
+  expect(Array.from(dom.querySelectorAll('.cm-embed-label'), el => el.textContent)).toEqual(['even\\\\'])
+  expect(references(view.state).notes.get('a')?.uses).toContain(doc.indexOf('[^a]', doc.indexOf('even')))
+})
+
+it('distinguishes footnote labels from muted punctuation only in Markdown', () => {
+  const preview = new Compartment()
+  const doc = [
+    'See[^1] and [^Ridge]. `[^literal]` \\[^escaped] [^link](/path)',
+    '', '[^1]: First', '[^Ridge]: Second', '', '~~~', '[^code]: Example', '~~~',
+  ].join('\n')
+  view = new EditorView({ parent: document.body, doc, extensions: [markdownEditor, preview.of([])] })
+  const dom = view.contentDOM
+  const markers = () => Array.from(dom.querySelectorAll('.cm-footnote-label'), label => [
+    label.previousElementSibling?.closest('.tok-meta')?.textContent,
+    label.textContent,
+    label.nextElementSibling?.closest('.tok-meta')?.textContent,
+  ])
+  const expected = [['[^', '1', ']'], ['[^', 'Ridge', ']'], ['[^', '1', ']:'], ['[^', 'Ridge', ']:']]
+  expect(markers()).toEqual(expected)
+  view.dispatch({ effects: preview.reconfigure(livePreview()) })
+  expect(markers()).toEqual([])
+  expect(dom.querySelectorAll('.cm-footnote')).toHaveLength(2)
+  view.dispatch({ effects: preview.reconfigure([]) })
+  expect(markers()).toEqual(expected)
+  expect(view.state.sliceDoc()).toBe(doc)
+})
+
+function typeAtCaret(text: string) {
+  view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type' })
+}
+
+it.each([true, false])('reuses a footnote by its exact label or its text with Visual = %s', visual => {
+  const doc = 'First[^42] and second[^Ridge].\n\n[^Ridge]: Lunch\n    at the summit\n\n[^42]: Trail map'
+  view = new EditorView({ parent: document.body, doc, extensions: [markdownEditor, slashCommandsWithTrigger, visual ? livePreview() : []] })
+  view.dispatch({ selection: { anchor: doc.indexOf('.') } })
+  typeAtCaret('[')
+  typeAtCaret('^')
+  const menu = screen.getByRole('listbox', { name: 'Footnotes' })
+  const options = () => Array.from(menu.querySelectorAll('[role=option]'), el => el.textContent)
+  expect(options()).toMatchObject([expect.stringContaining('[^42]'), expect.stringContaining('[^Ridge]')])
+  typeAtCaret('summit')
+  expect(options()).toEqual([expect.stringContaining('[^Ridge]')])
+  press('Enter')
+  const after = doc.replace('second[^Ridge]', 'second[^Ridge][^Ridge]')
+  expect(view.state.sliceDoc()).toBe(after)
+  expect(view.state.selection.main.head).toBe(after.indexOf('.'))
+  expect(menu.isConnected).toBe(false)
+  typeAtCaret('[^')
+  typeAtCaret('42')
+  screen.getByRole('option').click()
+  expect(view.state.sliceDoc()).toBe(after.replace('.', '[^42].'))
+  if (visual) expect(Array.from(view.dom.querySelectorAll('.cm-footnote'), el => el.textContent)).toEqual(['1', '2', '2', '1'])
+})
+
+it.each(['', ']'])('ranks an exact label before partial labels and text, including with an existing closer %j', closer => {
+  const doc = 'Here' + closer + '.\n\n[^10]: Route 1\n\n[^01]: First\n\n[^1]: Last'
+  show(doc)
+  view.dispatch({ selection: { anchor: 4 } })
+  typeAtCaret('[^')
+  typeAtCaret('1')
+  expect(screen.getAllByRole('option')[0].textContent).toContain('[^1]')
+  press('Enter')
+  expect(view.state.sliceDoc()).toBe(doc.replace('Here' + closer, 'Here[^1]'))
+})
+
+it.each([true, false])('accepts a footnote before continuing a Visual list with slash commands = %s', slashCommandsEnabled => {
+  const doc = '- List item\n\n[^Map]: Route'
+  view = new EditorView({
+    parent: document.body, doc, extensions: [markdownEditor, markdownTools({ visual: true, slashCommandsEnabled })],
+  })
+  view.dispatch({ selection: { anchor: doc.indexOf('\n') } })
+  typeAtCaret('[^')
+  press('Enter')
+  expect(view.state.sliceDoc()).toBe(doc.replace('item', 'item[^Map]'))
+})
+
+it('keeps a partial label editable before a closing bracket until the caret leaves', () => {
+  const dom = show('Here].\n\n[^1]: One\n\n[^10]: Ten')
+  view.dispatch({ selection: { anchor: 4 } })
+  typeAtCaret('[^')
+  typeAtCaret('1')
+  expect(dom.querySelector('.cm-footnote')).toBeNull()
+  press('Backspace')
+  expect(view.state.sliceDoc()).toBe('Here[^].\n\n[^1]: One\n\n[^10]: Ten')
+  typeAtCaret('10')
+  press('Escape')
+  expect(dom.querySelector('.cm-footnote')).toBeNull()
+  view.dispatch({ selection: { anchor: view.state.doc.line(1).text.indexOf('.') } })
+  expect(dom.querySelector('.cm-footnote')?.getAttribute('title')).toBe('Ten')
+})
+
+it.each([true, false])('leaves text intact if Markdown parses the citation as a link label with Visual = %s', visual => {
+  const doc = 'See [RFC]\n\n[^a]: Alpha'
+  view = new EditorView({ parent: document.body, doc, extensions: [markdownEditor, visual ? livePreview() : []] })
+  view.dispatch({ selection: { anchor: doc.indexOf('\n') } })
+  typeAtCaret('[^')
+  const menu = screen.getByRole('listbox', { name: 'Footnotes' })
+  const error = vi.spyOn(toast, 'error')
+  try {
+    press('Enter')
+    expect(view.state.sliceDoc()).toBe(doc.replace('[RFC]', '[RFC][^'))
+    expect(menu.isConnected).toBe(false)
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('Can’t insert this reference'))
+  } finally {
+    error.mockRestore()
+  }
+})
+
+it('keeps footnote suggestions through a tool refresh and closes them on mode change', () => {
+  const mode = new Compartment()
+  view = new EditorView({
+    parent: document.body, doc: 'Here.\n\n[^Map]: Trail',
+    extensions: [markdownEditor, mode.of(slashCommandsWithTrigger)],
+  })
+  typeAtCaret('[^')
+  const menu = screen.getByRole('listbox', { name: 'Footnotes' })
+  view.dispatch({ effects: mode.reconfigure([slashCommandsWithTrigger, EditorView.lineWrapping]) })
+  expect(menu.isConnected).toBe(true)
+  view.dispatch({ effects: mode.reconfigure([slashCommandsWithTrigger, livePreview()]) })
+  expect(menu.isConnected).toBe(false)
+  expect(view.state.doc.line(1).text).toBe('[^Here.')
+})
+
+it('dismisses suggestions until a new marker, keeps unmatched text and allows manual definitions', () => {
+  const doc = 'Start\n\n[^A]: Alpha'
+  show(doc)
+  const menu = () => screen.queryByRole('listbox', { name: 'Footnotes' })
+  typeAtCaret('[^')
+  expect(menu()).toBeTruthy()
+  press('Escape')
+  typeAtCaret('A')
+  expect(menu()).toBeNull()
+  typeAtCaret('] ')
+  typeAtCaret('[^')
+  expect(menu()).toBeTruthy()
+  typeAtCaret('none')
+  expect(menu()).toBeNull()
+  typeAtCaret(']: Body')
+  expect(view.state.sliceDoc()).toBe('[^A] [^none]: Body' + doc)
+})
+
+it.each([
+  ['Escaped \\', ''], ['\x60Example ', '\x60'], ['~~~\n', '\n~~~'], ['---\ntitle: ', '\n---'],
+  ['See ', ']: Definition'], ['[', ']]'], ['A $x', '$'], ['[Link](/', ')'],
+])('ignores literal or conflicting footnote triggers in %j … %j', (before, after) => {
+  const doc = before + after + '\n\n[^A]: Alpha'
+  view = new EditorView({ parent: document.body, doc, extensions: [markdownEditor, slashCommandsWithTrigger] })
+  view.dispatch({ selection: { anchor: before.length } })
+  typeAtCaret('[^')
+  expect(screen.queryByRole('listbox', { name: 'Footnotes' })).toBeNull()
+  expect(view.state.sliceDoc()).toBe(before + '[^' + after + '\n\n[^A]: Alpha')
+})
+
+it.each([true, false])('immediately inserts an empty definition and edits the document with Visual = %s', visual => {
+  const doc = 'Here. Later[^42].\n\n[^42]: Trail map\n\n[^Ridge]: Lunch at the summit'
+  view = new EditorView({ parent: document.body, doc, extensions: [markdownEditor, visual ? livePreview() : []] })
+  view.dispatch({ selection: { anchor: 4, head: 0 } })
+  expect(insertFootnote(view)).toBe(true)
+  const inserted = doc.replace('Here.', 'Here[^1].') + '\n\n[^1]: '
+  expect(view.state.sliceDoc()).toBe(inserted)
+  expect(view.state.selection.main.head).toBe(inserted.length)
+  expect(view.hasFocus).toBe(true)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('tab')).toBeNull()
+  typeAtCaret('First')
+  expect(view.state.sliceDoc()).toBe(inserted + 'First')
+  if (visual) {
+    expect(view.dom.querySelector('.cm-footnote')?.getAttribute('title')).toBe('First')
+    screen.getByRole('button', { name: 'Return to reference 1' }).click()
+    expect(view.state.selection.main.head).toBe(4)
+  }
+})
+
+it('keeps typing in the definition when another definition appears and disappears', () => {
+  const doc = 'Here[^1].\n\n[^1]: First second'
+  const dom = show(doc)
+  fireEvent.click(dom.querySelector('.cm-footnote')!)
+  const anchor = doc.indexOf('First') + 2
+  view.dispatch({ selection: { anchor, head: anchor + 2 } })
+  for (const insert of ['\n\n[^a]: Note', '']) {
+    view.dispatch({ changes: { from: doc.length, to: view.state.doc.length, insert } })
+    expect(view.state.selection.main).toMatchObject({ anchor, head: anchor + 2 })
+    expect(view.hasFocus).toBe(true)
+  }
+})
+
+it('leaves duplicate labels as editable Markdown and omits them from completion until resolved', () => {
+  const doc = 'One[^A]. Two[^a].\n\n[^a]: First\n\n[^A]: Second\n\n[^b]: Third'
+  const dom = show(doc)
+  expect(dom.querySelector('.cm-footnote')).toBeNull()
+  expect(dom.textContent).toContain('[^a]: First')
+  expect(dom.textContent).toContain('[^A]: Second')
+  typeAtCaret('[^')
+  const choices = screen.getAllByRole('option')
+  expect(choices).toHaveLength(1)
+  expect(choices[0].textContent).toContain('[^b]')
+  press('Escape')
+  view.dispatch({ changes: { from: 0, to: 2 } })
+  expect(view.state.sliceDoc()).toBe(doc)
+  const duplicate = view.state.sliceDoc().indexOf('[^A]:')
+  view.dispatch({ changes: { from: duplicate + 2, to: duplicate + 3, insert: 'C' } })
+  expect(dom.querySelectorAll('.cm-footnote')).toHaveLength(2)
+})
+
+it('returns to the citation that opened each footnote after edits and renumbering', () => {
+  const doc = 'One[^a] two[^b] three[^A] four[^b].\n\n[^a]: First\n    More\n\n[^b]: Second'
+  const dom = show(doc)
+  const follow = (index: number) => {
+    fireEvent.click(dom.querySelectorAll<HTMLButtonElement>('.cm-footnote')[index])
+  }
+  expect(dom.querySelectorAll('.cm-footnote-definition')).toHaveLength(3)
+  follow(2)
+  expect(view.state.selection.main.head).toBe(doc.indexOf('First'))
+  follow(3)
+  view.dispatch({ changes: { from: 0, insert: 'Added[^b] ' } })
+  const updated = 'Added[^b] ' + doc
+  screen.getByRole('button', { name: 'Return to reference 2' }).click()
+  expect(view.state.selection.main.head).toBe(updated.indexOf('[^A]'))
+  screen.getByRole('button', { name: 'Return to reference 1' }).click()
+  expect(view.state.selection.main.head).toBe(updated.indexOf('[^b].'))
+  expect(view.state.sliceDoc()).toBe(updated)
+})
+
+it('remembers the exact read-only reference and falls back if that reference disappears', () => {
+  const doc = 'First[^n] and another[^n][^n]\n\n[^n]: Reused'
+  view = new EditorView({
+    doc, parent: document.body,
+    extensions: [markdownEditor, livePreview(), EditorState.readOnly.of(true), EditorView.editable.of(false)],
+  })
+  expect(insertFootnote(view)).toBe(false)
+  expect(view.state.sliceDoc()).toBe(doc)
+  const back = () => screen.getByRole('button', { name: 'Return to reference 1' }).click()
+  back()
+  expect(view.state.selection.main.head).toBe(doc.indexOf('[^n]'))
+  const second = doc.indexOf('[^n][^n]')
+  view.contentDOM.querySelectorAll<HTMLButtonElement>('.cm-footnote')[1].click()
+  expect(view.state.selection.main.head).toBe(doc.indexOf('Reused'))
+  expect(screen.queryByRole('textbox', { name: 'Footnote text' })).toBeNull()
+  back()
+  expect(view.state.selection.main.head).toBe(second)
+  view.contentDOM.querySelectorAll<HTMLButtonElement>('.cm-footnote')[1].click()
+  view.dispatch({ changes: { from: second, to: second + 4 } })
+  back()
+  expect(view.state.selection.main.head).toBe(doc.indexOf('[^n]'))
+})
+
+it('keeps direct edits and returns to a surviving citation if a peer removes the original', () => {
+  const doc = 'One[^n] two[^n][^n]\n\n[^n]: Original'
+  const dom = show(doc)
+  fireEvent.click(dom.querySelectorAll<HTMLButtonElement>('.cm-footnote')[1])
+  typeAtCaret('New ')
+  const from = doc.indexOf('[^n][^n]')
+  view.dispatch({ changes: { from, to: from + 4 } })
+  screen.getByRole('button', { name: 'Return to reference 1' }).click()
+  expect(view.state.selection.main.head).toBe(doc.indexOf('[^n]'))
+  expect(view.state.sliceDoc()).toBe('One[^n] two[^n]\n\n[^n]: New Original')
+})
+
+it('protects the visible footnote number when navigating and typing at the definition', () => {
+  const doc = 'Here[^a]\n\n[^a]: First'
+  const dom = show(doc)
+  fireEvent.click(dom.querySelector<HTMLButtonElement>('.cm-footnote')!)
+  expect(view.state.selection.main.head).toBe(doc.indexOf('First'))
+  view.dispatch({ selection: { anchor: doc.indexOf('[^a]:') }, userEvent: 'select' })
+  press('Backspace')
+  typeAtCaret('New ')
+  expect(view.state.sliceDoc()).toBe(doc.replace('First', 'New First'))
+})
+
+it('keeps the hidden footnote prefix on word and line deletion and range replacement', () => {
+  const prefix = 'Here[^a].\n\n[^a]: '
+  const doc = prefix + 'Alpha bravo'
+  const dom = show(doc)
+  fireEvent.click(dom.querySelector('.cm-footnote')!)
+  deleteGroupBackward(view)
+  expect(view.state.sliceDoc()).toBe(doc)
+  deleteToLineStart(view)
+  expect(view.state.sliceDoc()).toBe(doc)
+  view.dispatch({ selection: { anchor: doc.length } })
+  deleteToLineStart(view)
+  expect(view.state.sliceDoc()).toBe(prefix)
+  expect(view.state.selection.main.head).toBe(prefix.length)
+  undo(view)
+  view.dispatch({ selection: { anchor: doc.length } })
+  selectLineStart(view)
+  expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe('Alpha bravo')
+  typeAtCaret('New')
+  expect(view.state.sliceDoc()).toBe(prefix + 'New')
+  expect(dom.querySelector('.cm-footnote')?.getAttribute('title')).toBe('New')
+})
+
+it('still allows removing an entire definition line with its paragraph break', () => {
+  const doc = 'Here[^a].\n\n[^a]: Alpha\n\nBody'
+  show(doc)
+  view.dispatch({ selection: { anchor: doc.indexOf('[^a]:'), head: doc.indexOf('\n\nBody') + 1 } })
+  press('Backspace')
+  expect(view.state.sliceDoc()).toBe('Here[^a].\n\n\nBody')
+})
+
+it.each([true, false])('separates local typing from insertion and completion in undo, Visual = %s', visual => {
+  view = new EditorView({ parent: document.body, doc: 'Here.', extensions: [markdownEditor, visual ? livePreview() : []] })
+  addFootnote(4, 'Short')
+  undo(view)
+  expect(view.state.sliceDoc()).toBe('Here[^1].\n\n[^1]: ')
+  undo(view)
+  expect(view.state.sliceDoc()).toBe('Here.')
+  addFootnote(4, 'Short')
+  view.dispatch({ selection: { anchor: 9 } })
+  typeAtCaret('[^')
+  press('Enter')
+  typeAtCaret('Next')
+  undo(view)
+  expect(view.state.sliceDoc()).toBe('Here[^1].[^1]\n\n[^1]: Short')
+  undo(view)
+  expect(view.state.sliceDoc()).toBe('Here[^1].[^\n\n[^1]: Short')
+})
+
+it.each(['\n', '\r\n'])('exits a Visual definition with an unambiguous paragraph break (%j)', eol => {
+  const doc = 'Here[^a].' + eol + eol + '[^a]: Alpha'
+  show(doc)
+  view.dispatch({ selection: { anchor: doc.length } })
+  press('Enter')
+  typeAtCaret('Beta')
+  expect(view.state.sliceDoc()).toBe(doc + eol + eol + 'Beta')
+  expect(view.dom.querySelector('.cm-footnote')?.getAttribute('title')).toBe('Alpha')
+})
+
+it('keeps literal Enter and editable definition labels in Markdown', () => {
+  const doc = 'Here[^a].\n\n[^a]: Alpha'
+  view = new EditorView({ parent: document.body, doc, extensions: [markdownEditor] })
+  view.dispatch({ selection: { anchor: doc.length } })
+  press('Enter')
+  expect(view.state.sliceDoc()).toBe(doc + '\n')
+  view.dispatch({ selection: { anchor: doc.length } })
+  deleteToLineStart(view)
+  expect(view.state.sliceDoc()).toBe('Here[^a].\n\n\n')
+})
+
+it.each([true, false])('never swallows the next citation while typing a partial label, Visual = %s', visual => {
+  const doc = 'Text[^1].\n\n[^1]: Note'
+  view = new EditorView({ parent: document.body, doc, extensions: [markdownEditor, visual ? livePreview() : []] })
+  view.dispatch({ selection: { anchor: 4 } })
+  typeAtCaret('[^')
+  expect(screen.getByRole('option').textContent).toContain('[^1]')
+  press('Escape')
+  typeAtCaret('2')
+  expect(view.state.sliceDoc()).toBe('Text[^2[^1].\n\n[^1]: Note')
+  expect(references(view.state).notes.get('1')?.uses).toEqual([7])
+  expect(view.dom.querySelectorAll(visual ? '.cm-footnote' : '.cm-footnote-label')).toHaveLength(visual ? 1 : 2)
+  if (visual) expect(view.dom.querySelector('.cm-footnote-return')).not.toBeNull()
+})
+
+it('keeps a bracket inside a malformed label as literal Markdown', () => {
+  const doc = 'Text[^a[b].\n\n[^a[b]: Note'
+  const dom = show(doc)
+  expect(references(view.state).notes.size).toBe(0)
+  expect(dom.textContent).toContain('[^a[b]: Note')
+  expect(view.state.sliceDoc()).toBe(doc)
+})
+
+it.each([true, false])('accepts a footnote after inline code and rejects one inside it, Visual = %s', visual => {
+  const doc = 'Use `id`.'
+  view = new EditorView({ parent: document.body, doc, extensions: [markdownEditor, visual ? livePreview() : []] })
+  expect(insertFootnote(view, 6)).toBe(false)
+  view.dispatch({ selection: { anchor: 4, head: 8 } })
+  expect(insertFootnote(view)).toBe(true)
+  expect(view.state.sliceDoc()).toBe('Use `id`[^1].\n\n[^1]: ')
+})
+
+it('dismisses a rejected slash command while keeping the query', async () => {
+  const doc = '\n\n~~~\nunfinished'
+  show(doc)
+  press('/')
+  await Promise.resolve()
+  typeAtCaret('footnote')
+  expect(view.dom.querySelector('.cm-slashMenuItem')?.textContent).toBe('Footnote')
+  press('Enter')
+  expect(view.state.sliceDoc()).toBe('/footnote' + doc)
+  expect(view.dom.querySelector('.cm-slashMenuItem')).toBeNull()
+})
+
+it('keeps CRLF, tabs and trailing spaces while both writers edit the same definition', () => {
+  const doc = 'Here[^a]\r\n\r\n[^a]: First\r\n\tOriginal  '
+  const dom = show(doc)
+  const before = view.state.doc
+  fireEvent.click(dom.querySelector<HTMLButtonElement>('.cm-footnote')!)
+  expect(view.state.doc).toBe(before)
+  typeAtCaret('New ')
+  const from = view.state.sliceDoc().indexOf('Original')
+  view.dispatch({ changes: { from, to: from + 8, insert: 'Updated' } })
+  expect(view.state.selection.main.head).toBe(doc.indexOf('First') + 4)
+  expect(view.state.sliceDoc()).toBe(doc.replace('First', 'New First').replace('Original', 'Updated'))
+  expect(dom.querySelector('.cm-footnote')?.getAttribute('title')).toBe('New First\nUpdated  ')
 })
 
 it('typesets formulas with accessible MathML while leaving prices, code and active HTML inert', async () => {
@@ -280,6 +751,59 @@ it('uses code shading in Markdown, keeps dollar signs visible and clears the sty
   expect(view.state.sliceDoc()).toBe(doc)
 })
 
+it.each(['\n', '\r\n'])('keeps literal math fences outside a formatting edit (%j)', eol => {
+  const doc = ['```txt', '$$', '```', '', 'Prose', '', '$$', 'x', '$$'].join(eol)
+  show(doc)
+  const from = doc.indexOf('Prose')
+  view.dispatch({ selection: { anchor: from, head: from + 5 } })
+  expect(formatMarkdownBlock(view, 'heading-1')).toBe(true)
+  expect(view.state.sliceDoc()).toBe(doc.replace('Prose', '# Prose'))
+  const at = view.state.sliceDoc().lastIndexOf('x')
+  view.dispatch({ selection: { anchor: at, head: at + 1 } })
+  expect(formatMarkdownBlock(view, 'text')).toBe(true)
+  expect(view.state.sliceDoc()).toBe(doc.replace('Prose', '# Prose').replace(['$$', 'x', '$$'].join(eol), 'x'))
+})
+
+it.each([
+  ['***foo***', '***fo***', '***oo***'],
+  ['**[foo](https://a.test)**', '**[fo](https://a.test)**', '**[oo](https://a.test)**'],
+  ['[*a*](https://a.test)', '', ''],
+  ['__[**a🌟**](path)__', '__[**a**](path)__', '__[**🌟**](path)__'],
+  ['*left **end***', '*left **en***', '*eft **end***'],
+])('deletes visible characters through nested markers in %s', (source, back, forward) => {
+  show('Text ' + source + ' end')
+  view.dispatch({ selection: { anchor: 5 + source.length } })
+  press('Backspace')
+  expect(view.state.sliceDoc()).toBe('Text ' + back + ' end')
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'Text ' + source + ' end' }, selection: { anchor: 5 } })
+  press('Delete')
+  expect(view.state.sliceDoc()).toBe('Text ' + forward + ' end')
+})
+
+it.each(['```\nx\n```', '    x', 'A `x` example'])('leaves literal code alone when applying inline math to %j', doc => {
+  show(doc)
+  const anchor = doc.indexOf('x')
+  view.dispatch({ selection: { anchor, head: anchor + 1 } })
+  expect(toggleInlineMath(view)).toBe(false)
+  expect(view.state.sliceDoc()).toBe(doc)
+})
+
+it.each(['> ', '> > '])('unwraps code inside %j without duplicating its quote markers', prefix => {
+  const doc = [prefix + '```', prefix + 'code', prefix + '```'].join('\n')
+  show(doc)
+  view.dispatch({ selection: { anchor: doc.indexOf('code') + 4 } })
+  press('Delete')
+  expect(view.state.sliceDoc()).toBe(prefix + 'code')
+})
+
+it('keeps slash input on a separate line at a display math boundary', () => {
+  const doc = '$$\nx\n$$'
+  show(doc)
+  press('/')
+  expect(view.state.sliceDoc()).toBe('/\n' + doc)
+  expect(view.state.selection.main.head).toBe(1)
+})
+
 function press(key: string) {
   view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
 }
@@ -320,28 +844,31 @@ it('selects a divider as a block and removes it without joining paragraphs', () 
   expect(view.state.doc.toString()).toBe('one\n\ntwo')
 })
 
-it('keeps single-word footnotes plain and removes only the last reference’s definition', () => {
+it('keeps single-word footnotes plain and preserves the definition after deleting the last reference', () => {
   const dom = show('a[^x]b[^x]\n\n[^x]: Plain')
   expect(dom.querySelector('.cm-footnote-definition .tok-url')).toBeNull()
   expect(dom.querySelectorAll('.cm-footnote')).toHaveLength(2)
   view.dispatch({ changes: { from: 1, to: 5 }, userEvent: 'delete' })
   expect(view.state.doc.toString()).toBe('ab[^x]\n\n[^x]: Plain')
   view.dispatch({ changes: { from: 2, to: 6 }, userEvent: 'delete' })
-  expect(view.state.doc.toString()).toBe('ab')
+  expect(view.state.sliceDoc()).toBe('ab\n\n[^x]: Plain')
+  expect(dom.querySelector('.cm-footnote-return')).toBeNull()
+  typeAtCaret('[^')
+  expect(screen.getByRole('option').textContent).toContain('Plain')
 })
 
-it.each(['\n', '\r\n'])('removes adjacent orphaned footnotes and their trailing separators (%j)', eol => {
+it.each(['\n', '\r\n'])('preserves adjacent definitions and their separators (%j)', eol => {
   const markers = 'Body[^1][^2]'
   show([markers, '', '[^1]: One', '', '[^2]: Two'].join(eol))
   view.dispatch({ changes: { from: 4, to: markers.length }, userEvent: 'delete' })
-  expect(view.state.doc.toString()).toBe('Body')
+  expect(view.state.sliceDoc()).toBe(['Body', '', '[^1]: One', '', '[^2]: Two'].join(eol))
 })
 
-it('checks definitions and surviving markers beyond the initial Markdown parse', () => {
+it('leaves definitions beyond the initial Markdown parse untouched', () => {
   const middle = ('A paragraph of body text. '.repeat(12) + '\n\n').repeat(18)
-  show('Body[^1][^2]\n\n[^1]: Keep\n\n' + middle + 'End[^1]\n\n[^2]: Remove')
+  show('Body[^1][^2]\n\n[^1]: Keep\n\n' + middle + 'End[^1]\n\n[^2]: Retained')
   view.dispatch({ changes: { from: 4, to: 12 }, userEvent: 'delete' })
-  expect(view.state.doc.toString()).toBe('Body\n\n[^1]: Keep\n\n' + middle + 'End[^1]')
+  expect(view.state.doc.toString()).toBe('Body\n\n[^1]: Keep\n\n' + middle + 'End[^1]\n\n[^2]: Retained')
 })
 
 it.each([
@@ -430,6 +957,21 @@ it('keeps both visual selection endpoints after the YAML fence', () => {
   expect(view.state.selection.main.head).toBe(header.length)
 })
 
+it('hides the image toolbar with no available actions on read-only notes', async () => {
+  const doc = '![Photo](https://example.invalid/test.png)'
+  const actions = new Compartment()
+  const menu = (commentEnabled: boolean) => editorBubbleMenuExtension({ commentEnabled, formattingEnabled: false })
+  view = new EditorView({
+    doc, parent: document.body, extensions: [markdownEditor, livePreview(), actions.of(menu(false)),
+      EditorState.readOnly.of(true), EditorView.editable.of(false)],
+  })
+  view.dispatch({ effects: hoverImage.of({ from: 0, to: doc.length }) })
+  const toolbar = () => view.dom.querySelector('.cm-editorBubbleMenu:not([hidden])')
+  expect(toolbar()).toBeNull()
+  view.dispatch({ effects: actions.reconfigure(menu(true)) })
+  await waitFor(() => expect(toolbar()?.textContent).toContain('Comment'))
+})
+
 it('gives standalone missing images a block and keeps inline references in their paragraph', () => {
   const dom = show('![Missing](missing.png)\n\nBefore ![Inline](inline.png) after')
   expect(dom.querySelectorAll('.cm-image-line')).toHaveLength(1)
@@ -439,6 +981,34 @@ it('gives standalone missing images a block and keeps inline references in their
   expect(image.draggable).toBe(true)
   image.click()
   expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe('![Missing](missing.png)')
+})
+
+it.each([
+  ['ArrowLeft', 'input.paste', 'Before', 'Before\r\n![[photo.png]]'],
+  ['ArrowUp', 'input.type', 'Before', 'Before\r\n![[photo.png]]'],
+  ['ArrowRight', 'input.type', 'After', '![[photo.png]]\r\nAfter'],
+  ['ArrowDown', 'input.paste', 'After', '![[photo.png]]\r\nAfter'],
+])('keeps a standalone image on its own line after %s', (key, action, text, expected) => {
+  const prefix = '---\r\ntitle: Image\r\n---\r\n'
+  const doc = prefix + '![[photo.png]]'
+  const dom = show(doc)
+  dom.querySelector<HTMLElement>('.cm-image-embed')!.click()
+  press(key)
+  expect(view.state.selection.main.empty).toBe(true)
+  expect(view.state.sliceDoc()).toBe(doc)
+  view.dispatch(view.state.replaceSelection(text), { userEvent: action })
+  expect(view.state.sliceDoc()).toBe(prefix + expected)
+  expect(view.state.selection.main.head).toBe(prefix.length + expected.indexOf(text) + text.length)
+})
+
+it.each(['ArrowLeft', 'ArrowRight'])('Enter creates a single editable line at the %s image edge', key => {
+  const doc = '![Photo](photo.png)'
+  const dom = show(doc)
+  dom.querySelector<HTMLElement>('.cm-image-embed')!.click()
+  press(key)
+  press('Enter')
+  view.dispatch(view.state.replaceSelection('Text'), { userEvent: 'input.type' })
+  expect(view.state.sliceDoc()).toBe(key === 'ArrowLeft' ? 'Text\n' + doc : doc + '\nText')
 })
 
 it('shows imported objects and mixed lists as collapsible, read-only YAML', async () => {
@@ -494,7 +1064,7 @@ async function choose(label: string) {
   await Promise.resolve()
   const options = Array.from(view.dom.querySelectorAll<HTMLButtonElement>('.cm-slashMenuItem'))
   expect(options.some(option => option.textContent === 'Properties')).toBe(false)
-  options.find(option => option.textContent === label)!.click()
+  fireEvent.click(options.find(option => option.textContent === label)!)
 }
 
 it('places the caret inside a new callout', async () => {
@@ -674,21 +1244,114 @@ it('does not pair a closing math fence or treat TeX as a Markdown list', () => {
   expect(view.contentDOM.querySelector('.cm-list-hanging-indent')).toBeNull()
 })
 
-it('keeps a footnote draft local until confirmed and supports multiline text', async () => {
+it('keeps the Footnote command anchored when a collaborator types above it', async () => {
+  show('Above\n\n')
+  view.dispatch({ selection: { anchor: 7 } })
+  press('/')
+  await Promise.resolve()
+  view.dispatch(view.state.replaceSelection('foot'))
+  view.dispatch({ changes: { from: 0, insert: 'Added ' } })
+  const item = view.dom.querySelector<HTMLButtonElement>('.cm-slashMenuItem')!
+  expect(item?.textContent).toBe('Footnote')
+  fireEvent.click(item!)
+  expect(view.state.sliceDoc()).toBe('Added Above\n\n[^1]\n\n[^1]: ')
+  expect(view.state.selection.main.head).toBe(view.state.doc.length)
+  expect(view.dom.querySelector('.cm-slashMenuItem')).toBeNull()
+  expect(screen.queryByRole('textbox', { name: 'Footnote text' })).toBeNull()
+})
+
+function addFootnote(pos: number, text: string) {
+  view.dispatch({ selection: { anchor: pos } })
+  expect(insertFootnote(view)).toBe(true)
+  typeAtCaret(text)
+}
+
+it.each(['\n', '\r\n'])('appends the definition without reordering labels and keeps multiline typing inside it (%j)', eol => {
+  const paragraph = 'First[^source]. Middle. Last[^1]. Again[^SOURCE].'
+  const first = '[^source]: First' + eol + '    Continued'
+  const last = '  [^1]: Last'
+  const gap = eol + eol
+  const doc = [paragraph, first, last].join(gap)
+  const dom = show(doc)
+  addFootnote(paragraph.indexOf('. Last'), 'Middle')
+  fireEvent.keyDown(view.contentDOM, { key: 'Enter', shiftKey: true })
+  typeAtCaret('More')
+  expect(view.state.sliceDoc()).toBe([
+    paragraph.replace('Middle.', 'Middle[^2].'), first, last, '[^2]: Middle' + eol + '    More',
+  ].join(gap))
+  expect(view.state.selection.main.head).toBe(view.state.doc.length)
+  expect(Array.from(dom.querySelectorAll('.cm-footnote'), el => el.textContent)).toEqual(['1', '2', '3', '1'])
+  expect(Array.from(dom.querySelectorAll('.cm-footnote-number'), el => el.textContent)).toEqual(['1', '3', '2'])
+  expect(dom.querySelectorAll('.cm-footnote-definition')).toHaveLength(5)
+})
+
+it.each([
+  '[^a]: First\n\n[^b]: Second\n\nClosing paragraph.',
+  '[^b]: Second\n\n[^a]: First',
+])('preserves a custom footnote layout and appends the new definition after %j', tail => {
+  const doc = 'New. First[^a]. Second[^b].\n\n' + tail
+  show(doc)
+  addFootnote(3, 'New')
+  expect(view.state.sliceDoc()).toBe(doc.replace('New.', 'New[^1].') + '\n\n[^1]: New')
+})
+
+it('inserts before a citation at the caret and skips reserved numeric footnote labels', () => {
+  const doc = 'Text[^1] and [^3].\r\n\r\n[^3]: Last\r\n'
+  show(doc)
+  addFootnote(doc.indexOf('[^3]'), 'First')
+  expect(view.state.sliceDoc()).toBe('Text[^1] and [^2][^3].\r\n\r\n[^3]: Last\r\n\r\n[^2]: First\r\n')
+})
+
+it.each(['\n', '\r\n'])('allocates labels from real definitions and citations only (%j)', eol => {
+  const doc = [
+    'Here. Unresolved[^1]. Named[^Ridge]. Leading zero[^03].',
+    '', 'Inline `[^3]`, escaped \\[^3], math $[^3]$, and a [^3](link).',
+    '', '~~~', '[^3]: This is an example', '~~~',
+    '', '[^2]: Unreferenced', '', '[^Ridge]: Summit', '', '[^03]: Separate',
+  ].join(eol)
+  show(doc)
+  addFootnote(4, 'New')
+  expect(view.state.sliceDoc()).toBe(doc.replace('Here.', 'Here[^3].') + eol + eol + '[^3]: New')
+})
+
+it('leaves literal code alone when inserting a footnote', () => {
+  const doc = '~~~\nLiteral\n~~~'
+  show(doc)
+  expect(insertFootnote(view, doc.indexOf('Literal') + 1)).toBe(false)
+  expect(view.state.sliceDoc()).toBe(doc)
+})
+
+it('leaves the note untouched if an unclosed block would swallow the definition', () => {
+  const doc = 'Text\n\n```\nunfinished'
+  show(doc)
+  const error = vi.spyOn(toast, 'error')
+  try {
+    insertFootnote(view)
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('block'))
+    expect(view.state.sliceDoc()).toBe(doc)
+    view.dispatch({ changes: { from: doc.length, insert: '\n```' } })
+    addFootnote(0, 'Keep this')
+    expect(view.state.sliceDoc()).toBe('[^1]' + doc + '\n```\n\n[^1]: Keep this')
+  } finally {
+    error.mockRestore()
+  }
+})
+
+it('inserts both halves from the slash menu on an empty page in one undo step', async () => {
   show('')
   await choose('Footnote')
-  expect(view.state.doc.length).toBe(0)
-  const draft = () => view.dom.querySelector<HTMLTextAreaElement>('.cm-footnote-editor textarea')!
-  draft().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-  expect(view.state.doc.length).toBe(0)
-  expect(draft()).toBeNull()
-  await choose('Footnote')
-  const field = draft()
-  field.value = 'First\nSecond'
-  field.dispatchEvent(new Event('input'))
-  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-  expect(view.state.doc.toString()).toBe('[^1]\n\n[^1]: First\n    Second')
-  expect(view.state.selection.main.head).toBe(4)
+  expect(view.state.sliceDoc()).toBe('[^1]\n\n[^1]: ')
+  expect(view.state.selection.main.head).toBe(view.state.doc.length)
+  expect(view.hasFocus).toBe(true)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.keyDown(view.contentDOM, { key: 'z', ctrlKey: true })
+  expect(view.state.sliceDoc()).toBe('/')
+})
+
+it('reserves labels used by duplicate definitions even without a citation', () => {
+  show('Text\n\n[^1]: One\n\n[^1]: Two')
+  addFootnote(4, 'New')
+  expect(view.state.sliceDoc()).toBe('Text[^2]\n\n[^1]: One\n\n[^1]: Two\n\n[^2]: New')
 })
 
 it('reorders properties, collapses without writing and removes a row', async () => {

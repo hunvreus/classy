@@ -1,14 +1,15 @@
 import { lineEnd } from './line-endings'
 import { syntaxTree } from '@codemirror/language'
-import { EditorSelection, Facet, StateEffect } from '@codemirror/state'
+import { EditorSelection, Facet, StateEffect, StateField } from '@codemirror/state'
 import type { TargetRange } from './inline-actions'
 import { canEdit, frontmatterNode } from '@/lib/editor/helpers'
 import { firstTableCell } from './tables'
 import { sameEmbed, type EmbedTarget } from './link-format'
 import { editorIcon } from './icon'
+import { blockCaretRect } from './range-rect'
 import { ArrowRight, Copy, ImageOff, Trash2 } from '@/components/icons'
 import { buttonVariants } from '@/components/ui/button'
-import { closeHoverTooltips, EditorView, WidgetType } from '@codemirror/view'
+import { closeHoverTooltips, Decoration, EditorView, WidgetType } from '@codemirror/view'
 import { copyToClipboard } from '@/features/workspace/notes/export'
 import { filePath, openFilePreview } from '@/lib/files/viewer'
 
@@ -286,15 +287,59 @@ export function selectImage(view: EditorView, { from, to }: TargetRange, scrollT
   })
 }
 
+// A linked image has hidden Markdown between the line boundary and the image.
+// Anchor the caret to the line so both linked and plain images use the same geometry.
+class ImageCaret extends WidgetType {
+  constructor(readonly before: boolean) { super() }
+
+  toDOM() {
+    const anchor = document.createElement('span')
+    anchor.hidden = true
+    return anchor
+  }
+
+  coordsAt(el: HTMLElement) {
+    const image = el.closest('.cm-image-line')?.querySelector<HTMLElement>('.cm-image-embed')
+    return image ? blockCaretRect(image, this.before) : null
+  }
+}
+
+// Only a deliberate exit from a selected image gets a new paragraph on input.
+// A normal insertion next to an inline image must stay inline.
+export const imageEdge = StateField.define<'before' | 'after' | null>({
+  create: () => null,
+  update(value, tr) {
+    if (tr.isUserEvent('select.imageEdge')) {
+      const { head } = tr.newSelection.main
+      return head === tr.newDoc.lineAt(head).from ? 'before' : 'after'
+    }
+    return tr.docChanged || tr.selection ? null : value
+  },
+  provide: field => EditorView.decorations.compute([field], state => {
+    const edge = state.field(field)
+    if (!edge) return Decoration.none
+    // Match the selection's negative association at either edge. Otherwise
+    // CodeMirror measures its trailing widget buffer instead of this anchor.
+    const caret = Decoration.widget({ widget: new ImageCaret(edge === 'before'), side: -1 })
+    return Decoration.set([caret.range(state.selection.main.head)])
+  }),
+})
+
 // Only take over whole image lines. CodeMirror owns wrapped text and mixed inline content.
 export function moveAcrossImage(view: EditorView, forward: boolean, axis: 'horizontal' | 'vertical') {
   const { doc, selection } = view.state
   const { main } = selection
   if (selection.ranges.length !== 1) return false
   const current = doc.lineAt(main.head)
+  const outside = view.state.field(imageEdge)
+  if (outside) {
+    const image = standalone(current)
+    if (image && forward === (outside === 'before')) selectImage(view, image, main.head)
+    return true
+  }
   const edge = (line: typeof current) => forward ? firstTableCell(view.state, line) ?? line.from : lineEnd(line)
   if (axis === 'horizontal' && main.empty && (forward ? main.head < lineEnd(current) : main.head !== current.from)) return false
-  const standalone = (line: typeof current) => {
+  function standalone(line: typeof current) {
     if (!line.text.includes('![')) return null
     const from = line.from + line.text.length - line.text.trimStart().length
     const to = line.from + line.text.trimEnd().length
@@ -306,11 +351,9 @@ export function moveAcrossImage(view: EditorView, forward: boolean, axis: 'horiz
   const next = number >= 1 && number <= doc.lines ? doc.line(number) : null
   if (!next || (!forward && next.from < (frontmatterNode(syntaxTree(view.state))?.to ?? 0))) {
     if (!here) return false
-    // Up/Down at a document edge must disarm the object selection before
-    // typing. Navigation alone must never add a line or change the document.
-    if (axis === 'vertical' && !main.empty) {
-      const caret = forward ? EditorSelection.cursor(here.to, 1) : EditorSelection.cursor(here.from, -1)
-      view.dispatch({ selection: EditorSelection.create([caret]), scrollIntoView: true, userEvent: 'select' })
+    if (!main.empty) {
+      const caret = EditorSelection.cursor(forward ? lineEnd(current) : current.from, -1)
+      view.dispatch({ selection: EditorSelection.create([caret]), scrollIntoView: true, userEvent: 'select.imageEdge' })
     }
     return true
   }

@@ -5,13 +5,13 @@ import { useDraftReview } from '@/features/workspace/editor/draft-review'
 
 afterEach(cleanup)
 
-function mount() {
+function mount(reason?: 'attachment' | 'size') {
   const controller = new AbortController()
   let result: Promise<string | null>
   function Editor() {
     const { dialog, review } = useDraftReview()
     return <>
-      <button onClick={() => { result = review(controller.signal)('Server', 'Mine') }}>Review</button>
+      <button onClick={() => { result = review(controller.signal)('Server', reason === 'attachment' ? 'Mine [Missing attachment]' : 'Mine', reason) }}>Review</button>
       {dialog}
     </>
   }
@@ -19,6 +19,15 @@ function mount() {
   fireEvent.click(screen.getByRole('button', { name: 'Review' }))
   return { controller, result: result! }
 }
+
+it.each(['attachment', 'size'] as const)('explains recovery for a rejected offline %s', async reason => {
+  const { result } = mount(reason)
+  expect(screen.getByRole('dialog').textContent).toContain(reason === 'size' ? 'too large' : '[Missing attachment]')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Publish edited copy' }).disabled).toBe(true)
+  fireEvent.change(screen.getByLabelText('Your offline copy'), { target: { value: 'New' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Publish edited copy' }))
+  expect(await result).toBe('New')
+})
 
 it('returns only the explicitly chosen version', async () => {
   const { result } = mount()

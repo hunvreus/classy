@@ -21,6 +21,11 @@ export function colorForUser(id: string) {
   return palette[Math.abs(hash) % palette.length]
 }
 
+export function remoteCursorColor(value: unknown) {
+  if (typeof value === 'string' && (/^#[\da-f]{6}$/i.test(value) || palette.some(color => color === value))) return value
+  return '#30bced'
+}
+
 export function colorLight(color: string) {
   return color.startsWith('var(')
     ? `color-mix(in oklab, ${color} 20%, transparent)`

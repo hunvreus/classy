@@ -2,14 +2,15 @@ import { lineEnd } from './line-endings'
 import { calloutTitle } from '@/features/workspace/editor/callout'
 import { mathEditor } from '@/features/workspace/editor/math-editor'
 import { syntaxTree } from '@codemirror/language'
-import { StateField, type EditorSelection, type EditorState, type Range } from '@codemirror/state'
+import { findClusterBreak, RangeSet, StateField, type EditorSelection, type EditorState, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import { decodeHTMLStrict } from 'entities'
 import { Parser } from 'htmlparser2'
 import { canEdit, markdownQuery, occupiesWholeLines } from './helpers'
 import { FootnoteMarker, footnoteMarker } from './footnotes'
-import { Formula, mathBoundaryInput, mathDraft, previewMath } from './math'
-import { references } from './references'
+import { Formula, mathDraft, previewMath } from './math'
+import type { InlineSpan } from './inline-format'
+import { footnoteDefinition } from './references'
 import { unchangedSyntax } from './incremental-markdown'
 
 class Label extends WidgetType {
@@ -154,16 +155,25 @@ function render(state: EditorState) {
       }
       case 'FootnoteRef': {
         const marker = footnoteMarker(state, state.sliceDoc(from + 2, to - 1).toLowerCase())
-        if (marker) replace(from, to, marker)
+        if (marker) {
+          // A pre-existing ] can complete a shorter label while the user is still typing.
+          previews.push(preview.range(from, to))
+          if (!editing(state.selection, from, to)) replace(from, to, marker)
+        }
         return false
       }
       case 'FootnoteMark': {
-        const id = state.sliceDoc(from + 2, to - 2).toLowerCase()
-        const note = references(state).notes.get(id)
-        if (!note || note.definition !== from) return false
-        line(from, 'cm-footnote-definition')
-        replace(from, to, new FootnoteMarker(note.number, 'definition', note.uses.length ? id : undefined))
+        const definition = footnoteDefinition(state, from, to)
+        if (!definition) return false
+        const { id, note } = definition
+        const last = doc.lineAt(note.end).number
+        for (let i = doc.lineAt(from).number; i <= last; i++) line(doc.line(i).from, 'cm-footnote-definition')
+        replace(from, note.body, new FootnoteMarker(note.number, 'definition'))
         if (note.uses.length) {
+          // Allow long runs to wrap. A tab can span several spaces.
+          const tail = doc.sliceString(Math.max(note.body, note.end - 24), note.end)
+          const spaces = / +$|[ \t]{1,4}$/.exec(tail)?.[0].length ?? 0
+          if (spaces) ranges.push(tailSpaces.range(note.end - spaces, note.end))
           const widget = new FootnoteMarker(note.number, 'return', id)
           ranges.push(Decoration.widget({ widget, side: 1 }).range(note.end))
         }
@@ -230,9 +240,94 @@ export const visualElements = StateField.define<ReturnType<typeof render>>({
     return { decorations: old.decorations.map(tr.changes), atomic: old.atomic.map(tr.changes), previews }
   },
   provide: field => [
-    mathDraft, mathEditor, mathBoundaryInput,
+    mathEditor,
     EditorView.decorations.compute([field, mathDraft], state =>
       previewMath(state.field(field).decorations, state)),
     EditorView.atomicRanges.of(view => view.state.field(field).atomic),
   ],
 })
+
+const tailSpaces = Decoration.mark({ class: 'cm-footnote-tail' })
+const softBreak = Decoration.mark({ class: 'cm-footnote-break' })
+// Include the last replacement even when no punctuation follows the citation.
+const wordWithCitation = Decoration.mark({ class: 'cm-footnote-word', inclusiveEnd: true })
+const citation = Decoration.mark({ class: 'cm-footnote-citation', inclusive: true })
+const closing = /^[\p{Pe}\p{Pf}\p{Po}\p{Pd}]$/u
+const maxPunctuation = 4 // Ellipsis and a closing quote.
+const wordWindow = 24
+
+// Use the actual hidden ranges so visible link destinations remain wrappable.
+export function citationGroups(view: EditorView, inline: DecorationSet, spans: readonly InlineSpan[]) {
+  const { atomic, previews } = view.state.field(visualElements)
+  if (!previews.size) return { citations: Decoration.none, breaks: Decoration.none }
+  const { doc } = view.state
+  const groups: Range<Decoration>[] = []
+  const breaks: Range<Decoration>[] = []
+  const openings = new Set<number>()
+  const codeEnds = new Set<number>()
+  for (const span of spans) {
+    openings.add(span.from)
+    if (span.kind === 'code') codeEnds.add(span.end)
+  }
+
+  function group(from: number, to: number, textStart: number) {
+    // Twelve wide letters can fill a narrow line. Give WebKit a break before
+    // the last grapheme so the citation can't overflow the line.
+    const tail = doc.sliceString(Math.max(textStart, from - wordWindow), from)
+    const word = /\S{12,}$/.exec(tail)?.[0]
+    if (word) {
+      const line = doc.lineAt(from)
+      const last = findClusterBreak(line.text, from - line.from, false)
+      breaks.push(softBreak.range(line.from + last, from))
+      // Prefer wrapping the whole word if it fits. Never start an outer
+      // mark partway through inline code, which would split its padding.
+      const start = from - word.length
+      if (word.length < wordWindow && (start === textStart || !codeEnds.has(from))) {
+        groups.push(wordWithCitation.range(start, to))
+      }
+    }
+    groups.push(citation.range(from, to))
+  }
+
+  for (const part of view.visibleRanges) {
+    let start = 0, end = -1, count = 0, punctuation = 0
+    let textStart = part.from
+    const it = RangeSet.iter([atomic, inline], part.from)
+    while (it.value && it.from < part.to) {
+      const { from, to, value } = it
+      it.next()
+      if (to <= part.from) continue
+      const widget: WidgetType | undefined = value.spec.widget
+      const reference = widget instanceof FootnoteMarker && widget.kind === 'reference'
+      const entity = widget instanceof Label && widget.cls === 'cm-entity' && closing.test(widget.text)
+      const formula = widget instanceof Formula && !widget.block
+      const barrier = (widget && !reference && !entity) || openings.has(from)
+      // Adjacent pairs stay together. Longer chains and punctuation runs may wrap.
+      if (from > end || barrier || (reference && count === 2) || punctuation === maxPunctuation) {
+        if (count) group(start, end, textStart)
+        textStart = Math.max(part.from, end)
+        start = from
+        count = punctuation = 0
+      }
+      end = Math.max(end, to)
+      if (barrier && !formula) {
+        start = textStart = end
+        continue
+      }
+      if (reference) count++
+      if (entity) punctuation++
+      // Stop before the next replacement. The "!" in an image and "&" in an
+      // entity are syntax even though both also qualify as punctuation.
+      if (!count) continue
+      const stop = Math.min(it.value ? it.from : part.to, end + 2 * maxPunctuation)
+      if (stop <= end) continue
+      for (const char of doc.sliceString(end, stop)) {
+        if (punctuation === maxPunctuation || !closing.test(char)) break
+        punctuation++
+        end += char.length
+      }
+    }
+    if (count) group(start, end, textStart)
+  }
+  return { citations: Decoration.set(groups), breaks: Decoration.set(breaks) }
+}

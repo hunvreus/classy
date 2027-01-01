@@ -159,7 +159,7 @@ export function connectNote(note: Note, options: Options) {
     if (session.locked) {
       const content = text.toString()
       bind({ mode: 'locked', content, ydoc: doc })
-      if (copy !== null && copy !== content) notices.readOnly(() => { void review(content, copy, true) })
+      if (copy !== null && copy !== content) notices.readOnly(() => { void review(content, copy, 'read-only') })
       if (session.offline || !navigator.onLine) suspend()
       return
     }
@@ -178,8 +178,8 @@ export function connectNote(note: Note, options: Options) {
   }
 
   return {
-    checkAccess(next: boolean) {
-      if (note.locked !== next) lock('access', options.refreshLock)
+    checkAccess(locked: boolean, canEditContent: boolean) {
+      if (note.locked !== locked || note.permissions.canEditContent !== canEditContent) lock('access', options.refreshLock)
     },
     dispose() {
       if (preview !== undefined) cancelAnimationFrame(preview)

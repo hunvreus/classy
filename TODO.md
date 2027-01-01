@@ -72,6 +72,7 @@ This file tracks unresolved implementation work. See [engineering documentation]
 
 ## Editor
 
+- Keep inline code padding continuous when a collaborator places their caret inside a code span. Verify with and without a following footnote.
 - Check table and empty-cell announcements with VoiceOver and mixed text, grid and PNG clipboard data from Office on macOS and Windows.
 - Check slash and both sidebar shortcuts with non-US keyboard layouts. Verify that partial and nested selections in link labels survive formatting with touch handles on iOS.
 - Verify per-note mode persistence, browser storage pressure and draft recovery with large offline attachments on Safari and iOS.

@@ -308,6 +308,41 @@ it('does not report a failed save when a confirmed attachment cannot be evicted'
   expect(localStorage.getItem(draftKey)).toBeNull()
 })
 
+it('offers recovery without publishing missing attachment markers or losing a dismissed draft', async () => {
+  const { text, recover } = setup()
+  const marker = '<!-- classy-upload:00000000-0000-0000-0000-000000000000 -->'
+  const remove = vi.fn()
+  vi.stubGlobal('caches', { open: async () => ({ match: async () => undefined, delete: remove }) })
+  text.insert(1, ' caption ' + marker)
+  const original = localStorage.getItem(draftKey)
+  const review = vi.fn<ReviewDraft>().mockResolvedValueOnce(null).mockResolvedValueOnce('Saved caption')
+  await expect(recover()).rejects.toThrow()
+  await expect(recover(review)).rejects.toThrow('Draft retained')
+  expect(review).toHaveBeenCalledWith('A', 'A caption [Missing attachment]', 'attachment')
+  expect(localStorage.getItem(draftKey)).toBe(original)
+  expect(publications()).toEqual([])
+  expect(remove).not.toHaveBeenCalled()
+  await expect(recover(review)).resolves.toBe(true)
+  expect(publications()).toEqual(['Saved caption'])
+  expect(localStorage.getItem(draftKey)).toBeNull()
+  expect(remove).toHaveBeenCalledOnce()
+})
+
+it('offers revision after a server size rejection without looping on another rejection', async () => {
+  const { text, recover } = setup()
+  text.insert(1, 'very long')
+  send.mockImplementation(async (url: string) => url.endsWith('/head')
+    ? Response.json({ text: 'A', rev: 2 })
+    : Response.json({ error: 'Too large' }, { status: 413 }))
+  const review = vi.fn<ReviewDraft>().mockResolvedValue('Shorter')
+  await expect(recover(review)).rejects.toThrow()
+  expect(review).toHaveBeenCalledExactlyOnceWith('A', 'Avery long', 'size')
+  expect(publications()).toEqual(['Avery long', 'Shorter'])
+  const ops = send.mock.calls.filter(([url]) => url.endsWith('/operations')).map(([, options]) => JSON.parse(options.body).op)
+  expect(ops[0]).not.toBe(ops[1])
+  expect(await offlineText('user', 'note')).toBe('Shorter')
+})
+
 it('rebases a rejected oversized merge without repeating the rejected operation forever', async () => {
   const { text, recover } = setup()
   text.insert(1, 'B')

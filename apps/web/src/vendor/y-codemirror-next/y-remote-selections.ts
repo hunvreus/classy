@@ -6,7 +6,8 @@ import * as cmView from '@codemirror/view'
 import * as cmState from '@codemirror/state'
 
 import * as Y from 'yjs'
-import { ySyncFacet } from './y-sync'
+import { colorLight as highlight, remoteCursorColor } from '@/lib/collab/palette'
+import { ySyncAnnotation, ySyncFacet } from './y-sync'
 
 const activeLabelMs = 1500
 
@@ -232,7 +233,8 @@ export class YRemoteSelectionsPluginValue {
         const sel = update.state.selection.main
         const anchor = Y.createRelativePositionFromTypeIndex(ytext, sel.anchor)
         const head = sel.empty ? anchor : Y.createRelativePositionFromTypeIndex(ytext, sel.head)
-        if (update.docChanged || !cursor ||
+        const localEdit = update.transactions.some(tr => tr.docChanged && tr.annotation(ySyncAnnotation) !== this.conf)
+        if (localEdit || !cursor ||
             !Y.compareRelativePositions(Y.createRelativePositionFromJSON(cursor.anchor), anchor) ||
             !Y.compareRelativePositions(Y.createRelativePositionFromJSON(cursor.head), head)) {
           awareness.setLocalStateField('cursor', { anchor, head, activity: ++this._localCursorActivityClock })
@@ -254,8 +256,10 @@ export class YRemoteSelectionsPluginValue {
       if (anchor == null || head == null || anchor.type !== ytext || head.type !== ytext) {
         return
       }
-      const { color = '#30bced', name = 'Anonymous' } = state.user || {}
-      const colorLight = (state.user && state.user.colorLight) || color + '33'
+      const { name = 'Anonymous' } = state.user || {}
+      // Build decoration styles locally instead of interpolating a peer's CSS.
+      const color = remoteCursorColor(state.user?.color)
+      const colorLight = highlight(color)
       const start = Math.min(anchor.index, head.index)
       const end = Math.max(anchor.index, head.index)
       const startLine = update.view.state.doc.lineAt(start)

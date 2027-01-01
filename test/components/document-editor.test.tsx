@@ -9,7 +9,7 @@ import { createRef } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DocumentEditor, type EditorSession } from '@/features/workspace/editor/document-editor'
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(cleanup)
 
 function setup(writable: boolean, visual = false, initial = 'Draft', documentKey?: string) {
   const view = createRef<EditorView>()
@@ -43,6 +43,49 @@ function setup(writable: boolean, visual = false, initial = 'Draft', documentKey
     configure: (...args: Parameters<typeof component>) => rerender(component(...args)),
   }
 }
+
+it.each([false, true])('keeps math edits local through mode switches and reconnects (peer changed formula: %s)', async changed => {
+  const { view, configure, session, onEdit } = setup(true, true, 'See $x$.', 'workspace:note')
+  const field = () => screen.findByLabelText<HTMLInputElement>('LaTeX')
+  fireEvent.click(view.current!.dom.querySelector('.cm-rendered-InlineMath')!)
+  fireEvent.change(await field(), { target: { value: 'x+y' } })
+  expect(onEdit.mock.calls.at(-1)?.[1]).toBe(true)
+  configure(true, false, true, false)
+  await waitFor(() => expect(screen.queryByLabelText('LaTeX')).toBeNull())
+  expect(view.current!.state.sliceDoc()).toBe('See $x$.')
+  configure(true, false, true, true)
+  expect((await field()).value).toBe('x+y')
+  act(() => { session().open('Cached', { mode: 'snapshot' }) })
+  await waitFor(() => expect(screen.queryByLabelText('LaTeX')).toBeNull())
+  const doc = 'New line\r\nSee ' + (changed ? '$z$.' : '$x$.')
+  act(() => { session().open(doc, { mode: 'live' }) })
+  expect((await field()).value).toBe('x+y')
+  expect(view.current!.state.sliceDoc()).toBe(doc)
+  const done = screen.getByText<HTMLButtonElement>('Done', { selector: '.cm-math-editor button' })
+  expect(done.disabled).toBe(changed)
+  fireEvent.click(changed ? screen.getByText('Cancel', { selector: '.cm-math-editor button' }) : done)
+  await waitFor(() => expect(screen.queryByLabelText('LaTeX')).toBeNull())
+  expect(view.current!.state.sliceDoc()).toBe(changed ? doc : doc.replace('x', 'x+y'))
+  expect(onEdit.mock.calls.at(-1)?.[1]).toBe(false)
+})
+
+it('publishes footnote edits as normal document text and never replays a draft on reconnect', () => {
+  const doc = 'See[^a].\n\n[^a]: Original'
+  const { view, session, onEdit } = setup(true, true, doc, 'workspace:note')
+  const editor = view.current!
+  fireEvent.click(editor.dom.querySelector('.cm-footnote')!)
+  expect(onEdit).not.toHaveBeenCalled()
+  expect(editor.state.selection.main.head).toBe(doc.indexOf('Original'))
+  act(() => editor.dispatch(editor.state.replaceSelection('My '), { userEvent: 'input.type' }))
+  expect(onEdit).toHaveBeenLastCalledWith(editor.state.doc, false)
+  expect(editor.state.sliceDoc()).toBe(doc.replace('Original', 'My Original'))
+  act(() => { session().open('Cached', { mode: 'snapshot' }) })
+  const latest = 'New line\r\n' + doc.replace('Original', 'My Original with peer edits')
+  act(() => { session().open(latest, { mode: 'live' }) })
+  expect(editor.state.sliceDoc()).toBe(latest)
+  expect(screen.queryByRole('textbox', { name: 'Footnote text' })).toBeNull()
+  expect(onEdit).toHaveBeenCalledTimes(1)
+})
 
 it('enables property controls when the live document replaces a matching snapshot', async () => {
   const doc = '---\ntags: [one, two]\nready: true\n---\nBody'
@@ -131,7 +174,6 @@ it('retains a draft during the local file picker lock and applies the path after
 })
 
 it('keeps the list input intact when a new property has no valid name', async () => {
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   const { view } = setup(true, true, 'Body')
   act(() => { addProperty(view.current!) })
   fireEvent.keyDown(await screen.findByLabelText('Type of new property, Text'), { key: 'Enter' })

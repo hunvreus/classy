@@ -1,6 +1,15 @@
 import type { EditorView } from '@codemirror/view'
 import type { TargetRange } from './inline-actions'
 
+// A caret outside a standalone block belongs on its own text line.
+export function blockCaretRect(block: HTMLElement, before: boolean) {
+  const rect = block.getBoundingClientRect()
+  const height = parseFloat(getComputedStyle(block).lineHeight)
+  if (!Number.isFinite(height)) return null
+  const top = before ? rect.top - height : rect.bottom
+  return { left: rect.left, right: rect.left, top, bottom: top + height }
+}
+
 // Measure the rendered range, including replacement widgets such as images.
 function editorRangeRect(view: EditorView, { from, to }: TargetRange) {
   if (from < 0 || to > view.state.doc.length || from < view.viewport.from || to > view.viewport.to) return null

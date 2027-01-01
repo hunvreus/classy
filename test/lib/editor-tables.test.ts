@@ -681,6 +681,14 @@ describe('spreadsheet paste', () => {
     expect(tablePosition(next)?.table.rows).toHaveLength(4)
   })
 
+  it('keeps the caret in the first pasted empty cell when adding an outer pipe', () => {
+    const state = session('a | b\n--- | ---\nc | d', 0)
+    const pasted = state.update(pasteGrid(state, null, '\tX\nY\tZ')!).state
+    expect(pasted.selection.main.head).toBe(2)
+    const typed = pasted.update(pasted.replaceSelection('z'), { userEvent: 'input.type' }).state
+    expect(typed.sliceDoc()).toBe('| z | X\n--- | ---\nY | Z')
+  })
+
   it('round trips multiline values, tabs, quotes and literal pipes', () => {
     const text = '"One\nTwo"\t"say ""hello"""\n"A\tB"\tx|y'
     const state = session('', 0)

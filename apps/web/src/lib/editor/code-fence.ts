@@ -96,9 +96,12 @@ function editFence(view: EditorView, key: 'Backspace' | 'Delete' | 'Enter' | 'Mo
   const closeEnd = lineEnd(close)
   if (key === 'Backspace' || key === 'Delete') {
     if (main.head !== (key === 'Backspace' ? first.from : lastEnd)) return false
+    // A quoted body already has its own prefix. Remove the opening line's
+    // prefix with the fence so that unwrapping does not nest the quote.
+    const from = block.parent?.name === 'Blockquote' ? open.from : block.from
     view.dispatch({
-      changes: [{ from: block.from, to: first.from }, { from: lastEnd, to: closeEnd }],
-      selection: { anchor: block.from + main.head - first.from },
+      changes: [{ from, to: first.from }, { from: lastEnd, to: closeEnd }],
+      selection: { anchor: from + main.head - first.from },
       userEvent: 'delete',
       scrollIntoView: true,
     })

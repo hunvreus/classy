@@ -1,4 +1,5 @@
 import { lineEnd } from './line-endings'
+import { footnoteDefinition } from './references'
 import { canEdit } from '@/lib/editor/helpers'
 import { syntaxTree } from '@codemirror/language'
 import { EditorSelection, EditorState, Prec, type Range } from '@codemirror/state'
@@ -114,7 +115,7 @@ export function blockMarker(state: EditorState, ref: SyntaxNodeRef): Marker | un
 // Read actual Markdown nodes so identical text inside a code block stays editable.
 function prefix(state: EditorState, pos: number) {
   const line = state.doc.lineAt(pos)
-  if (!/^\s*(?:#{1,6}|>|[-+*]|\d+[.)])/.test(line.text)) return null
+  if (!/^\s*(?:#{1,6}|>|[-+*]|\d+[.)]|\[\^)/.test(line.text)) return null
   let start = line.from
   let end = line.from
   let kind = ''
@@ -125,6 +126,13 @@ function prefix(state: EditorState, pos: number) {
     to: line.to,
     enter(node) {
       if (node.from < line.from || node.from > line.to) return
+      if (node.name === 'FootnoteMark') {
+        const definition = footnoteDefinition(state, node.from, node.to)
+        if (!definition) return
+        kind = node.name
+        end = definition.note.body
+        return false
+      }
       if (!markers.has(node.name)) return
       if (node.name === 'HeaderMark' && !node.node.parent?.name.startsWith('ATXHeading')) return
       if (node.name === 'HeaderMark' && node.from !== node.node.parent?.from) {
@@ -168,6 +176,7 @@ function editStart(view: EditorView, enter: boolean) {
     return true
   }
   const { start, end, kind, line, closing } = block
+  if (kind === 'FootnoteMark') return !enter && main.head <= end
   if (enter) {
     if (kind === 'HeaderMark') return false
     if (line.text.slice(end - line.from).trim()) {
@@ -251,14 +260,28 @@ export const liveBlocks = [
       { key: 'Enter', run: (view) => editStart(view, true) },
     ]),
   ),
-  // Home, clicks and vertical movement can otherwise put the caret before an
-  // invisible marker. Keep range selections in the original Markdown coordinates.
+  // Word and line deletion can cross an atomic marker even from a visible
+  // caret. Suppress just that part of the deletion, preserving undo and redo.
+  EditorState.changeFilter.of(tr => {
+    if (!tr.isUserEvent('delete.backward')) return true
+    const protectedRanges: number[] = []
+    tr.changes.iterChangedRanges((from, to) => {
+      const block = prefix(tr.startState, from)
+      if (block?.kind === 'FootnoteMark' && from < block.end && to <= block.line.to)
+        protectedRanges.push(block.start, block.end)
+    })
+    return protectedRanges.length ? protectedRanges : true
+  }),
+  // Keep the caret and selections extended back to Home in the visible text.
+  // Selections across lines can still remove whole definitions.
   EditorState.transactionFilter.of((tr) => {
-    if (!tr.selection || tr.selection.ranges.length !== 1 || !tr.selection.main.empty) return tr
-    const head = tr.selection.main.head
+    if (!tr.selection || tr.selection.ranges.length !== 1) return tr
+    const { head, anchor, empty } = tr.selection.main
     if (tr.docChanged && tr.isUserEvent('input.type')) return tr
+    if (!empty && (tr.docChanged || anchor < head)) return tr
     const block = prefix(tr.state, head)
     if (!block || head >= block.end) return tr
-    return [tr, { selection: EditorSelection.cursor(block.end), sequential: true }]
+    if (!empty && (block.kind !== 'FootnoteMark' || anchor > block.line.to || anchor < block.end)) return tr
+    return [tr, { selection: EditorSelection.single(empty ? block.end : anchor, block.end), sequential: true }]
   }),
 ]

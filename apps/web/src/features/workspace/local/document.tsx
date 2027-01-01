@@ -90,7 +90,7 @@ export function LocalDocument({ local, file, preferences }: { local: LocalFiles;
   const tools = useCallback(() => ({
     markdown: {
       properties: { previews: preferences.previews },
-      previews: attachmentTools(local.disk, file.entry?.id, (source, insert) => latest.current.attach(source, insert), setLinked),
+      previews: attachmentTools(local.disk, file.entry?.id, (source, insert) => latest.current.attach(source, insert), setLinked, local.refreshed),
     },
   }), [local.disk, file.entry?.id, local.refreshed, preferences.previews])
   const details = useDetailsPanel('classy:local-details', file.markdown)

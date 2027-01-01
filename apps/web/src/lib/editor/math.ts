@@ -1,11 +1,12 @@
 import { toTextReplacement } from '@classy/contracts/merge'
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
-import { EditorState, MapMode, StateEffect, StateField } from '@codemirror/state'
+import { EditorState, MapMode, StateEffect, StateField, type ChangeDesc } from '@codemirror/state'
 import { Decoration, WidgetType, type DecorationSet, type EditorView } from '@codemirror/view'
 import type { ParseError } from 'katex'
 import { mathSourceLimit } from './code-features'
-import { adjacentLine, blockRange, canEdit, occupiesWholeLines, singleEdit, visualMode } from './helpers'
+import { adjacentLine, canEdit, occupiesWholeLines, visualMode } from './helpers'
 import { lineBreakAt, lineEnd } from './line-endings'
+import { blockCaretRect } from './range-rect'
 
 type Target = { from: number; source: string; block: boolean }
 export type MathDraft = Target & { original: string; value: string; stale: boolean }
@@ -32,27 +33,6 @@ export const mathSelection = EditorState.transactionFilter.of(tr => {
   return [tr, { selection: { anchor }, sequential: true }]
 })
 
-// At the start/end of a note there may be no adjacent text line. Create it
-// only when the user actually types, never on opening or closing a popover.
-export const mathBoundaryInput = EditorState.transactionFilter.of(tr => {
-  if (!tr.docChanged || !(tr.isUserEvent('input.type') || tr.isUserEvent('input.paste'))) return tr
-  const { doc, selection } = tr.startState
-  const { head, empty } = selection.main
-  if (!empty || selection.ranges.length !== 1) return tr
-  const line = doc.lineAt(head)
-  if (head !== line.from && head !== lineEnd(line)) return tr
-  if (!line.text.includes('$$')) return tr
-  const block = blockRange(tr.startState, line)
-  if (!block || (head > block.anchor && head < block.head)) return tr
-  const edit = singleEdit(tr.changes)
-  if (!edit || edit.from !== head || edit.to !== head || !edit.inserted) return tr
-  const before = head <= block.anchor
-  const at = before ? head + edit.inserted : head
-  const edge = before ? at - 1 : at
-  if (tr.newDoc.sliceString(edge, edge + 1) === '\n') return tr
-  return [tr, { changes: { from: at, insert: '\n' }, sequential: true }]
-})
-
 export function insertMathBlock(from: number) {
   return open.of({ from, source: '', block: true })
 }
@@ -74,6 +54,22 @@ function matches(state: EditorState, { from, source, block }: Target) {
     node.to === from + source.length && state.sliceDoc(from, node.to) === source
 }
 
+export function pendingMath(state: EditorState) {
+  const draft = state.field(mathDraft, false)
+  return draft && draft.value !== draft.original ? draft : undefined
+}
+
+function mapMath(draft: MathDraft, changes: ChangeDesc, state: EditorState) {
+  const mapped = changes.mapPos(draft.from, 1, draft.source ? MapMode.TrackAfter : MapMode.TrackDel)
+  const next = { ...draft, from: mapped ?? changes.mapPos(draft.from) }
+  next.stale ||= mapped === null || (!!draft.source && !matches(state, next))
+  return next
+}
+
+export function resumeMath(draft: MathDraft, changes: ChangeDesc) {
+  return mathDraft.init(state => mapMath(draft, changes, state))
+}
+
 // Only the anchor follows remote edits. A changed or removed formula must
 // never be replaced by a draft from an earlier version of the document.
 export const mathDraft = StateField.define<MathDraft | null>({
@@ -90,11 +86,9 @@ export const mathDraft = StateField.define<MathDraft | null>({
       }
       if (draft && effect.is(editMath)) return { ...draft, value: effect.value }
     }
-    if (!draft || !tr.docChanged) return draft
-    const mapped = tr.changes.mapPos(draft.from, 1, MapMode.TrackDel)
-    const next = { ...draft, from: mapped ?? tr.changes.mapPos(draft.from) }
-    next.stale ||= mapped === null || (!!draft.source && !matches(tr.state, next))
-    return next
+    if (!draft) return null
+    if (tr.reconfigured && !tr.state.facet(visualMode) && draft.value === draft.original) return null
+    return tr.docChanged ? mapMath(draft, tr.changes, tr.state) : draft
   },
 })
 
@@ -110,12 +104,7 @@ export class Formula extends WidgetType {
     return this.preview ?? body(this.source, this.block)
   }
   coordsAt(el: HTMLElement, pos: number) {
-    if (!this.block || !this.source) return null
-    const rect = el.getBoundingClientRect()
-    const height = parseFloat(getComputedStyle(el).lineHeight)
-    if (!Number.isFinite(height)) return null
-    const top = pos === 0 ? rect.top - height : rect.bottom
-    return { left: rect.left, right: rect.left, top, bottom: top + height }
+    return this.block && this.source ? blockCaretRect(el, pos === 0) : null
   }
   toDOM(view: EditorView) {
     const el = document.createElement(this.editable ? 'button' : 'span')
@@ -194,7 +183,7 @@ export function previewMath(decorations: DecorationSet, state: EditorState) {
   })
 }
 
-function save(view: EditorView, draft: MathDraft) {
+function save(view: EditorView, draft: MathDraft, focusEditor: boolean) {
   const { state } = view
   const { from, source, block } = draft
   if (draft.stale || !canEdit(state) || (source && !matches(state, draft))) return false
@@ -206,10 +195,13 @@ function save(view: EditorView, draft: MathDraft) {
   const next = block ? wrapBlock(source, value, eol) : '$' + value + '$'
   const insert = before + next + after
   const change = toTextReplacement(source, insert)
-  const anchor = afterFormula(state, from, from + source.length, block) + insert.length - source.length
+  // An outside click may already have placed a caret elsewhere. Let CodeMirror
+  // map that selection through the change instead of moving it to the formula.
   const tr = state.update({
     changes: { from: from + change.from, to: from + change.to, insert: change.newText },
-    selection: { anchor },
+    selection: focusEditor
+      ? { anchor: afterFormula(state, from, from + source.length, block) + insert.length - source.length }
+      : undefined,
     effects: open.of(null), userEvent: 'input.format.math',
   })
   // Check the actual parse, including neighboring text and retained CRLFs,
@@ -242,9 +234,10 @@ function syntaxError({ rawMessage }: ParseError, value: string) {
   return 'Invalid LaTeX syntax.'
 }
 
-export async function saveMath(view: EditorView): Promise<MathError | undefined> {
+export async function saveMath(view: EditorView, { focusEditor }: { focusEditor: boolean }): Promise<MathError | undefined> {
   const draft = view.state.field(mathDraft, false)
-  if (!draft || draft.stale || !canEdit(view.state) || !draft.value.trim() || draft.value.length >= mathSourceLimit) return
+  if (!draft || draft.stale || !canEdit(view.state) || draft.value.length >= mathSourceLimit) return
+  if (!draft.value.trim()) return { invalid: true, message: 'Enter a formula or choose Cancel.' }
   if (draft.value === draft.original) {
     closeMath(view)
   } else {
@@ -257,7 +250,7 @@ export async function saveMath(view: EditorView): Promise<MathError | undefined>
       if (error instanceof katex.ParseError) return { invalid: true, message: syntaxError(error, draft.value) }
       return { invalid: false, message: 'Couldn’t render the formula. Try again.' }
     }
-    if (!save(view, draft)) return { invalid: true, message: 'Check for extra dollar signs or line breaks.' }
+    if (!save(view, draft, focusEditor)) return { invalid: true, message: 'Check for extra dollar signs or line breaks.' }
   }
-  view.focus()
+  if (focusEditor) view.focus()
 }

@@ -28,7 +28,7 @@ it.each([['/api/workspaces/w/exports/e/content', ''], ['blob:example', 'Note.md'
 it('renders Properties as text and embeds authorized wiki and Markdown images once', async () => {
   const load = vi.fn(async () => new Blob(['png'], { type: 'image/png' }))
   const resolve = vi.fn((href: string) => href === 'assets/A.png' ? {
-    id: 'a', label: 'A.png', path: href, url: '', local: { load, open: () => {} },
+    id: 'a', label: 'A.png', path: href, url: '', local: { revision: 0, load, open: () => {} },
   } : undefined)
   const source = [
     '\uFEFF---', 'stage: "<script>alert()</script>"', 'tags: [sample, draft]', '---', '# Heading', '',

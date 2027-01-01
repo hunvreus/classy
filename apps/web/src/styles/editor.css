@@ -212,6 +212,10 @@
     @apply line-through;
   }
 
+  .editor-root .cm-footnote-label {
+    @apply text-editor-link;
+  }
+
   .editor-root .tok-url,
   .editor-root .cm-wikilink-target {
     @apply text-editor-link underline decoration-dotted decoration-editor-link/50 underline-offset-4;
@@ -222,6 +226,12 @@
     overflow-wrap: break-word !important;
     white-space: pre-wrap !important;
     word-break: normal !important;
+  }
+
+  /* Leave the return button after the caret without giving it a line of its own. */
+  .editor-root .cm-line.cm-footnote-definition:has(.cm-footnote-return) {
+    --footnote-return-width: 1.5em;
+    padding-inline-end: var(--footnote-return-width) !important;
   }
 
   .editor-root .cm-live-preview :is(.cm-code-block .cm-line, .cm-rendered-DisplayMath) {
@@ -479,7 +489,7 @@
   }
 
   .cm-tooltip.cm-slashMenu,
-  .cm-tooltip.cm-wikilinkMenu {
+  .cm-tooltip.cm-referenceMenu {
     @apply z-50 flex min-w-44 max-h-[min(24rem,calc(100dvh-2rem))] flex-col overflow-hidden rounded-lg border border-border! bg-popover! p-1 font-sans text-subtle-foreground! shadow-md outline-hidden;
   }
 
@@ -491,57 +501,57 @@
     @apply -mx-1 my-1 h-px shrink-0 bg-border;
   }
 
-  .cm-tooltip.cm-wikilinkMenu {
+  .cm-tooltip.cm-referenceMenu {
     @apply w-80 max-w-[calc(100vw-1rem)] border-0! shadow-overlay ring-1 ring-border;
   }
 
   .cm-slashMenuItem,
-  .cm-wikilinkMenuItem {
+  .cm-referenceMenuItem {
     @apply relative flex w-full cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 font-sans text-left text-sm text-subtle-foreground outline-hidden select-none;
   }
 
-  .cm-wikilinkMenuItem {
+  .cm-referenceMenuItem {
     @apply shrink-0 items-start;
   }
 
-  .cm-wikilinkMenuIcon svg {
+  .cm-referenceMenuIcon svg {
     @apply mt-1;
   }
 
   .cm-slashMenuItem[aria-selected="true"],
-  .cm-wikilinkMenuItem[aria-selected="true"] {
+  .cm-referenceMenuItem[aria-selected="true"] {
     @apply bg-accent text-foreground;
   }
 
   .cm-slashMenuIcon,
-  .cm-wikilinkMenuIcon {
+  .cm-referenceMenuIcon {
     @apply flex size-4 shrink-0 items-center justify-center text-subtle-foreground;
   }
 
   .cm-slashMenuItem[aria-selected="true"] .cm-slashMenuIcon,
-  .cm-wikilinkMenuItem[aria-selected="true"] .cm-wikilinkMenuIcon {
+  .cm-referenceMenuItem[aria-selected="true"] .cm-referenceMenuIcon {
     @apply text-foreground;
   }
 
   .cm-slashMenuLabel,
-  .cm-wikilinkMenuLabel {
+  .cm-referenceMenuLabel {
     @apply truncate font-sans text-sm;
   }
 
-  .cm-wikilinkMenuLabel {
+  .cm-referenceMenuLabel {
     @apply block;
   }
 
-  .cm-wikilinkMenuContent {
+  .cm-referenceMenuContent {
     @apply flex min-w-0 w-full flex-col text-left;
   }
 
-  .cm-wikilinkMenuPath {
+  .cm-referenceMenuPath {
     @apply block truncate text-xs text-muted-foreground;
   }
 
   .cm-slashMenuEmpty,
-  .cm-wikilinkMenuEmpty {
+  .cm-referenceMenuEmpty {
     @apply flex items-center gap-1.5 px-1.5 py-1 text-sm text-subtle-foreground;
   }
 }
@@ -982,11 +992,24 @@
 .cm-live-preview .cm-rendered-HTMLBlock :is(ol, ul) { list-style: revert; padding-inline-start: 1.5em; }
 .cm-live-preview .cm-rendered-HTMLBlock :is(h1,h2,h3,h4,h5,h6) { font-size: revert; font-weight: 600; }
 .cm-live-preview .cm-rendered-HTMLBlock blockquote { padding-inline-start: 1em; border-inline-start: 3px solid var(--border); }
+.cm-live-preview .cm-footnote-word { display: inline-block; max-inline-size: 100%; }
+/* A CSS word joiner binds the citation to the preceding word without editing the document. */
+.cm-live-preview :is(.cm-footnote-citation, .cm-footnote-tail) { white-space: pre; }
+.cm-live-preview :is(.cm-footnote-citation, .cm-footnote-tail)::before { content: '\2060'; }
+/* Permit breaks in long tokens and between pairs of adjacent citations. */
+.cm-live-preview .cm-footnote-break::before,
+.cm-live-preview :is(.cm-footnote-citation, .cm-footnote-word) + .cm-footnote-citation::before { content: '\200b'; white-space: normal; }
 .cm-live-preview .cm-footnote { vertical-align: super; font-size: 0.75em; line-height: 1; padding-inline: 0.12em; }
-.cm-live-preview :is(.cm-footnote, .cm-footnote-number, .cm-footnote-return) { color: var(--editor-link); font-weight: 600; }
-.cm-live-preview button:is(.cm-footnote, .cm-footnote-number, .cm-footnote-return):hover { text-decoration: underline; }
-.cm-live-preview .cm-footnote-number::after { content: '.'; }
+.cm-live-preview :is(.cm-footnote, .cm-footnote-return) { color: var(--editor-link); font-weight: 600; }
+.cm-live-preview button:is(.cm-footnote, .cm-footnote-return) { @apply cursor-pointer hover:underline focus-visible:outline-2 focus-visible:outline-ring; }
+.cm-live-preview .cm-footnote-number::after { content: '.\00a0'; }
 .cm-live-preview :is(.cm-footnote-definition, .cm-reference-definition) { font-size: 0.9em; color: var(--muted-foreground); }
+.cm-live-preview .cm-footnote-return {
+  inline-size: var(--footnote-return-width);
+  margin-inline-end: calc(-1 * var(--footnote-return-width));
+  padding-inline-start: 0.4em;
+}
+
 .cm-callout { --accent-line: #2563a7; }
 .cm-callout-TIP { --accent-line: #13754e; }
 .cm-callout-IMPORTANT { --accent-line: #7140a4; }
@@ -1004,20 +1027,6 @@
   padding-inline: 1em !important;
 }
 .cm-live-preview .cm-callout-title, .cm-live-preview .cm-callout:has(.cm-callout-kind) { color: var(--accent-line); font-weight: 400; }
-
-.cm-footnote-return { margin-inline-start: 0.4em; }
-.cm-tooltip.cm-footnote-editor {
-  @apply w-72 max-w-[calc(100vw-2rem)] rounded-lg border-border! bg-popover! p-2 font-sans text-sm text-popover-foreground! shadow-md;
-}
-.cm-footnote-editor textarea {
-  @apply block w-full resize-y rounded-md border bg-transparent px-2 py-1 outline-none focus:border-ring;
-}
-.cm-footnote-editor > div { @apply mt-2 flex justify-end gap-1; }
-.cm-footnote-editor button { @apply rounded-md px-2 py-1 text-xs hover:bg-accent; }
-.cm-footnote-editor p:not(:empty) { @apply mt-2 max-h-24 overflow-auto text-xs wrap-anywhere; }
-.cm-footnote-editor button:nth-last-child(-n+2) { @apply bg-primary text-primary-foreground disabled:opacity-50; }
-.cm-footnote-editor button:first-child { @apply mr-auto text-muted-foreground; }
-
 
 .cm-callout-trigger { color: var(--accent-line) !important; }
 .cm-callout-trigger {

@@ -34,8 +34,9 @@ export function formatBlock(
   from: number,
   to: number,
   format: MarkdownBlockFormat,
+  tree?: Tree,
 ): MarkdownEdit | null {
-  const range = selectedBlockRange(doc, from, to);
+  const range = selectedBlockRange(doc, from, to, tree);
   // Leave the final line ending outside the edit, including its CR.
   if (doc.slice(range.to - 1, range.to + 1) === "\r\n") range.to--;
   const text = doc.slice(range.from, range.to);
@@ -45,7 +46,7 @@ export function formatBlock(
   if (range.code && format === "code-block") return null;
   const lines = range.code ? source.split("\n").slice(1, -1) : source
     .replace(/^> *\[!(?:NOTE|TIP|IMPORTANT|CAUTION|WARNING)\][ \t]*([^\n]*)\n/i, (_, title: string) => title ? title + "\n" : "")
-    .replace(/^\$\$\n([\s\S]*)\n\$\$$/, "$1")
+    .replace(/^\$\$[ \t]*\n([\s\S]*)\n {0,3}\$\$$/, "$1")
     .split("\n");
   const content = range.code ? lines : format === "math"
     ? lines.map(line => text.startsWith(">") ? line.replace(/^>[ \t]?/, "") : line)
@@ -316,15 +317,19 @@ function selectedLines(doc: string, from: number, to: number) {
   return lines(doc, range.from, range.to);
 }
 
-function selectedBlockRange(doc: string, from: number, to: number): { from: number; to: number; code?: boolean } {
-  const range = selectedLineRange(doc, from, to);
-  const fence = fenceAt(doc, from);
-  if (fence?.parent?.name === "Document" && fence.getChildren("CodeMark").length === 2 && range.to <= fence.to) {
-    return { from: fence.from, to: fence.to, code: true };
+function selectedBlockRange(doc: string, from: number, to: number, tree?: Tree) {
+  const range: { from: number; to: number; code?: boolean } = selectedLineRange(doc, from, to);
+  if (!tree && !/[`~>]/.test(doc)) return range;
+  // Only a single enclosing block may expand the edit. Delimiters in code are literal.
+  const block = (tree ?? parser.parse(doc)).topNode.childAfter(range.from);
+  if (!block || block.from > from || doc.slice(block.to, range.to).trim()) return range;
+  if (block.name === "FencedCode" && block.getChildren("CodeMark").length === 2) {
+    return { from: block.from, to: block.to, code: true };
   }
-  for (const block of doc.matchAll(/^> *\[!(?:NOTE|TIP|IMPORTANT|CAUTION|WARNING)\](?:[ \t][^\n]*)?\r?(?:\n>[^\n]*)+|^\$\$\r?\n[\s\S]*?^\$\$\r?$/gim)) {
-    const end = block.index + block[0].length;
-    if (block.index <= range.from && end >= range.to) return { from: block.index, to: end };
+  if (block.name === "DisplayMath") return { ...range, from: block.from, to: block.to };
+  if (block.name === "Blockquote") {
+    const callout = /^> *\[!(?:NOTE|TIP|IMPORTANT|CAUTION|WARNING)\](?:[ \t][^\n]*)?\r?(?:\n>[^\n]*)+/i.exec(doc.slice(block.from, block.to));
+    if (callout && block.from + callout[0].length >= range.to) return { ...range, from: block.from, to: block.from + callout[0].length };
   }
   return range;
 }

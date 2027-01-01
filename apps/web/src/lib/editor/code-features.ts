@@ -1,9 +1,9 @@
-import { GFM, Table, type MarkdownConfig } from '@lezer/markdown'
+import { GFM, InlineContext, Table, type MarkdownConfig } from '@lezer/markdown'
 import { ParseContext, syntaxTree } from '@codemirror/language'
 import type { Range } from '@codemirror/state'
 import { Decoration, type EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { Tag, styleTags, tags } from '@lezer/highlight'
-import { occupiesWholeLines, visualMode } from './helpers'
+import { isEscaped, occupiesWholeLines, visualMode } from './helpers'
 
 export const listMarkTag = Tag.define(tags.processingInstruction)
 export const linkMarkTag = Tag.define(tags.processingInstruction)
@@ -108,14 +108,21 @@ const math: MarkdownConfig = {
 }
 
 // A one-word definition otherwise becomes a link reference with a URL for its body.
+const definitionMark = /^( {0,3})(\[\^[^\[\]\s]+\]:)/
+
+function footnoteAt(cx: InlineContext, pos: number) {
+  if (cx.char(pos) !== 91 || cx.char(pos + 1) !== 94) return
+  return /^\[\^[^\[\]\s]+\](?!\()/.exec(cx.slice(pos, Math.min(cx.end, pos + 1000)))?.[0]
+}
+
 const notes: MarkdownConfig = {
   defineNodes: [{ name: 'FootnoteDefinition', block: true }, 'FootnoteMark', 'FootnoteRef'],
   parseBlock: [{
     name: 'FootnoteDefinition',
     before: 'LinkReference',
-    endLeaf: (_, line) => /^ {0,3}\[\^[^\]\s]+\]:/.test(line.text),
+    endLeaf: (_, line) => definitionMark.test(line.text),
     parse(cx, line) {
-      const mark = /^( {0,3})(\[\^[^\]\s]+\]:)/.exec(line.text)
+      const mark = definitionMark.exec(line.text)
       if (!mark) return false
       const start = cx.lineStart + mark[1].length
       const children = [cx.elt('FootnoteMark', start, start + mark[2].length)]
@@ -131,12 +138,29 @@ const notes: MarkdownConfig = {
     },
   }],
   parseInline: [{
+    name: 'CitedWikiEmbed',
+    before: 'LinkEnd',
+    parse(cx, char, pos) {
+      // Let inline code claim its contents first. Close a wiki embed here
+      // so Lezer doesn't take the following citation as its image label.
+      if (char !== 93 || cx.char(pos - 1) !== 93 || !footnoteAt(cx, pos + 1)) return -1
+      const index = cx.findOpeningDelimiter(InlineContext.imageStart)
+      if (index == null) return -1
+      const open = cx.getDelimiterAt(index)
+      if (!open) return -1
+      const embed = cx.slice(open.from, pos + 1)
+      if (!/^!\[\[[^\[\]\n]+\]\]$/.test(embed) || isEscaped(embed, embed.length - 2)) return -1
+      return cx.addElement(cx.elt('Image', open.from, pos + 1, [
+        cx.elt('LinkMark', open.from, open.to), ...cx.takeContent(index), cx.elt('LinkMark', pos, pos + 1),
+      ]))
+    },
+  }, {
     name: 'FootnoteRef',
     before: 'Link',
     parse(cx, char, pos) {
-      if (char !== 91 || cx.char(pos + 1) !== 94) return -1
-      const mark = /^\[\^[^\]\s]+\](?!\()/.exec(cx.slice(pos, Math.min(cx.end, pos + 1000)))
-      return mark ? cx.addElement(cx.elt('FootnoteRef', pos, pos + mark[0].length)) : -1
+      if (char !== 91) return -1
+      const mark = footnoteAt(cx, pos)
+      return mark ? cx.addElement(cx.elt('FootnoteRef', pos, pos + mark.length)) : -1
     },
   }],
 }
@@ -168,6 +192,9 @@ export const markdownDecorations = ViewPlugin.define(view => ({
   },
 }), { decorations: plugin => plugin.decorations })
 
+const footnoteDelimiter = Decoration.mark({ class: 'tok-meta' })
+const footnoteLabel = Decoration.mark({ class: 'cm-footnote-label' })
+
 function decorate(view: EditorView) {
   const { doc } = view.state
   const visual = view.state.facet(visualMode)
@@ -184,6 +211,18 @@ function decorate(view: EditorView) {
     tree.iterate({
       from, to,
       enter(node) {
+        if (node.name === 'FootnoteRef' || node.name === 'FootnoteMark') {
+          if (visual || node.from <= lastInline) return false
+          lastInline = node.from
+          const start = node.from + 2
+          const end = node.to - (node.name === 'FootnoteMark' ? 2 : 1)
+          ranges.push(
+            footnoteDelimiter.range(node.from, start),
+            footnoteLabel.range(start, end),
+            footnoteDelimiter.range(end, node.to),
+          )
+          return false
+        }
         const formula = node.name === 'DisplayMath' || node.name === 'InlineMath'
         if (formula) {
           if (visual) return false

@@ -13,11 +13,12 @@ type Options<T extends Menu> = {
   apply: (view: EditorView, menu: T, index: number) => boolean
 }
 
+const labels = { slash: 'Commands', wikilink: 'Workspace links', footnote: 'Footnotes' }
 let menuId = 0
 
 // Each trigger owns its matching rules and effects. Rendering, keyboard navigation
 // and pointer activation always read the current field, even after a remote edit.
-export function suggestionMenu<T extends Menu>(name: 'slash' | 'wikilink') {
+export function suggestionMenu<T extends Menu>(name: keyof typeof labels) {
   const closeMenu = StateEffect.define<null>()
   const moveSelection = StateEffect.define<number>()
 
@@ -34,11 +35,11 @@ export function suggestionMenu<T extends Menu>(name: 'slash' | 'wikilink') {
     }
     function create(view: EditorView): TooltipView {
       const dom = document.createElement('div')
-      const prefix = 'cm-' + name + 'Menu'
+      const prefix = name === 'slash' ? 'cm-slashMenu' : 'cm-referenceMenu'
       dom.className = prefix
       dom.id = id
       dom.setAttribute('role', 'listbox')
-      dom.setAttribute('aria-label', name === 'slash' ? 'Commands' : 'Workspace links')
+      dom.setAttribute('aria-label', labels[name])
       dom.onmousedown = event => event.preventDefault()
       const list = document.createElement('div')
       list.className = 'cm-suggestionList'

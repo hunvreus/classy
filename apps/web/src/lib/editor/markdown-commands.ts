@@ -1,6 +1,6 @@
 import { hasVisualEmphasis, togglePending } from './visual-emphasis'
 import { editInline, inlineSelection, type MarkdownInlineFormat } from './inline-format'
-import { canEdit } from './helpers'
+import { canEdit, occupiesWholeLines } from './helpers'
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { EditorSelection, type EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
@@ -18,6 +18,7 @@ import {
 
 export type MarkdownSelectionState = {
   blockFormat: MarkdownBlockFormat
+  canFormatMath: boolean
   bold: boolean
   italic: boolean
   code: boolean
@@ -42,14 +43,30 @@ function applyMarkdownEdit(view: EditorView, edit: MarkdownEdit | null, scrollIn
 }
 
 export function formatMarkdownBlock(view: EditorView, format: MarkdownBlockFormat) {
-  const selection = view.state.selection.main
-  const doc = view.state.doc.toString()
+  const { state } = view
+  const { from, to } = state.selection.main
+  const tree = ensureSyntaxTree(state, state.doc.lineAt(to).to, 50)
+  return !!tree && applyMarkdownEdit(view, formatBlock(state.doc.toString(), from, to, format, tree))
+}
 
-  return applyMarkdownEdit(view, formatBlock(doc, selection.from, selection.to, format))
+function canFormatMath(state: EditorState, { from, to }: { from: number; to: number }) {
+  if (from === to || state.doc.lineAt(from).to < to) return false
+  const tree = ensureSyntaxTree(state, to, 50)
+  if (!tree) return false
+  let allowed = true
+  tree.iterate({ from, to, enter(node) {
+    if (node.to <= from || node.from >= to) return false
+    if (['FencedCode', 'CodeBlock', 'InlineCode', 'Frontmatter', 'DisplayMath'].includes(node.name)) {
+      allowed = false
+      return false
+    }
+  } })
+  return allowed
 }
 
 export function toggleInlineMath(view: EditorView) {
   const range = view.state.selection.main
+  if (!canFormatMath(view.state, range)) return false
   const selected = view.state.sliceDoc(range.from, range.to)
   const text = selected.trim()
   if (!text || selected.includes('\n')) return false
@@ -105,10 +122,7 @@ export function indentMarkdownList(view: EditorView, direction: 'in' | 'out') {
   if (!tree) return false
   const edit = indentListItems(state.doc.toString(), selection.from, selection.to, direction, tree)
 
-  if (!edit) {
-    return false
-  }
-
+  if (!edit?.changes.length) return false
   return applyMarkdownEdit(view, edit)
 }
 
@@ -121,7 +135,8 @@ function blockFormat(state: EditorState, from: number, to: number) {
   let node = syntaxTree(state).resolve(from, from === first.to ? -1 : 1)
   while (node.parent) {
     if (node.name === 'FencedCode' && last.to <= node.to) return 'code-block'
-    if ((node.name === 'Blockquote' || node.name === 'DisplayMath') && last.to <= node.to) {
+    if (node.name === 'DisplayMath' && to <= node.to && occupiesWholeLines(doc, node.from, node.to)) return 'math'
+    if (node.name === 'Blockquote' && last.to <= node.to) {
       const start = doc.lineAt(node.from).from
       return detectSelectionBlockFormat(state.sliceDoc(start, node.to), from - start, to - start)
     }
@@ -138,6 +153,7 @@ export function readMarkdownSelectionState(view: EditorView, selection: { from: 
   const line = state.doc.lineAt(link.from)
   return {
     blockFormat: block,
+    canFormatMath: canFormatMath(state, selection),
     bold: formats.has('bold'),
     italic: formats.has('italic'),
     code: formats.has('code'),

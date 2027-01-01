@@ -108,6 +108,36 @@ async function checkStyles(browser, styles) {
   }
 }
 
+async function checkMathTouch(browser, script, styles) {
+  const page = await browser.newPage({ hasTouch: true, viewport: { width: 390, height: 790 } })
+  try {
+    page.setDefaultTimeout(5000)
+    await page.setContent('<!doctype html><body></body>')
+    await page.addStyleTag({ content: styles })
+    await page.addScriptTag({ content: script })
+    const latex = page.getByRole('textbox', { name: 'LaTeX' })
+    const after = page.locator('.cm-line').filter({ hasText: 'After' })
+    for (const formula of ['$x$', '$$\nx\n$$']) {
+      // Keep the tap target below the open popover on narrow screens.
+      const original = 'Before\n\n' + formula + '\n'.repeat(7) + 'After'
+      for (const edit of [false, true]) {
+        await page.evaluate(text => { window.block = window.documentFixture(text, 'bubble') }, original)
+        await page.locator('.katex-html').tap()
+        await latex.waitFor()
+        if (edit) await latex.fill('x + y')
+        await after.tap({ position: { x: await after.evaluate(el => el.clientWidth - 16), y: 10 } })
+        await latex.waitFor({ state: 'detached' })
+        await page.keyboard.type('!')
+        const expected = (edit ? original.replace('x', 'x + y') : original) + '!'
+        assert.deepEqual(await page.evaluate(() => window.block.read()), [expected, expected])
+        await page.evaluate(() => window.block.close())
+      }
+    }
+  } finally {
+    await page.close()
+  }
+}
+
 async function checkEditor() {
   const { script, styles } = await buildEditorFixture()
   const browser = await firefox.launch()
@@ -124,6 +154,7 @@ async function checkEditor() {
     await page.goto('http://classy.test/')
     await checkFirstPaint(browser)
     await checkStyles(browser, styles)
+    await checkMathTouch(browser, script, styles)
     await page.addStyleTag({ content: styles })
     await page.addScriptTag({ content: script })
     // Keep the final quote mounted alongside the heading in CodeMirror's viewport.
@@ -232,6 +263,61 @@ async function checkEditor() {
       assert.deepEqual(await page.evaluate(() => window.block.read()), [expected, expected])
     }
     const closeBlock = () => page.evaluate(() => window.block.close())
+    const checkBlockCaret = (selector, before) => page.waitForFunction(([selector, before]) => {
+      const block = document.querySelector(selector).getBoundingClientRect()
+      const cursor = document.querySelector('.cm-cursor')?.getBoundingClientRect()
+      return cursor && cursor.height > 0 && cursor.height <= window.block.view.defaultLineHeight + 1 &&
+        Math.abs(cursor.left - block.left) < 3 &&
+        Math.abs(before ? cursor.bottom - block.top : cursor.top - block.bottom) < 2
+    }, [selector, before])
+    const mouseGrid = '| a | b |\n| --- | --- |\n| c | d |\n| e | f |'
+    for (const [source, value, clicks] of [
+      [mouseGrid, 'a', 3], [mouseGrid, 'c', 3], ['|a!|b|\n|---|---|\n|c|d|', '!', 2],
+      [mouseGrid.replace('c', 'two words'), 'words', 2],
+    ]) {
+      await startBlock(source)
+      const { x, y } = await page.evaluate(pos => {
+        const { view } = window.block
+        const char = view.coordsAtPos(pos)
+        return { x: (char.left + view.coordsAtPos(pos + 1, -1).left) / 2, y: (char.top + char.bottom) / 2 }
+      }, source.indexOf(value))
+      await page.mouse.click(x, y, { clickCount: clicks })
+      await page.keyboard.type('x')
+      await checkBlock(source.replace(value, 'x'))
+      assert.equal(await page.getByRole('grid').count(), 1)
+      await press('ControlOrMeta+z')
+      await checkBlock(source)
+      await closeBlock()
+    }
+    const multilineGrid = mouseGrid.replace('c', 'first<br>second')
+    await startBlock(multilineGrid)
+    await page.evaluate(pos => window.block.focus(pos), multilineGrid.indexOf('first') + 1)
+    for (const [key, line] of [['ArrowDown', 'second'], ['ArrowUp', 'first']]) {
+      await press(key)
+      const pos = await page.evaluate(() => window.block.head())
+      assert.ok(pos >= multilineGrid.indexOf(line) && pos <= multilineGrid.indexOf(line) + line.length)
+    }
+    await checkBlock(multilineGrid)
+    await closeBlock()
+    for (const item of ['- item', '1. item']) {
+      const doc = '---\nname: note\n---\n' + item
+      await startBlock(doc)
+      await page.getByLabel('name', { exact: true }).waitFor()
+      await press('Shift+Tab')
+      assert.equal(await page.evaluate(() => !!document.activeElement.closest('.cm-properties')), true)
+      await checkBlock(doc)
+      await closeBlock()
+    }
+    for (const [text, expected] of [['/x', '**/x**'], ['word ', '**word** ']]) {
+      await startBlock('Hello ')
+      await press('ControlOrMeta+b')
+      if (text === '/x') await page.keyboard.type(text)
+      else await page.keyboard.insertText(text)
+      await checkBlock('Hello ' + expected)
+      await page.keyboard.type('z')
+      await checkBlock('Hello **' + text + 'z**')
+      await closeBlock()
+    }
     const longPath = 'https://example.invalid/' + 'folder/'.repeat(30) + 'missing.png'
     const missing = '![Photo](' + longPath + ')'
     await startBlock(missing, 'bubble')
@@ -286,21 +372,27 @@ async function checkEditor() {
     assert.match(await selectedPhoto.getAttribute('aria-label'), /missing.png/)
     await checkBlock(imageRun)
     await closeBlock()
-    await startBlock('---\ntitle: Test\n---\n' + missing)
-    await placeholder.click()
-    for (const key of ['ArrowLeft', 'ArrowRight']) {
-      await press(key)
-      assert.equal(await selectedPhoto.count(), 1)
-    }
-    await closeBlock()
-    for (const [key, expected] of [['ArrowUp', 'Q' + missing], ['ArrowDown', missing + 'Q']]) {
-      await startBlock(missing)
-      await placeholder.click()
+    const linkedImage = '[![Logo](assets/Logo.png)](https://example.org)'
+    for (const [key, reverse, prefix, image, before] of [
+      ['ArrowLeft', 'ArrowRight', '---\ntitle: Test\n---\n', missing, true],
+      ['ArrowRight', 'ArrowLeft', '---\ntitle: Test\n---\n', missing, false],
+      ['ArrowUp', 'ArrowDown', '', linkedImage, true],
+      ['ArrowDown', 'ArrowUp', '', linkedImage, false],
+    ]) {
+      await startBlock(prefix + image, 'files')
+      if (image === linkedImage) await page.locator('img.cm-preview-image').evaluate(img => img.decode())
+      await page.locator('.cm-image-embed').click()
       await press(key)
       assert.equal(await selectedPhoto.count(), 0)
-      await checkBlock(missing)
+      await press(reverse)
+      assert.equal(await selectedPhoto.count(), 1)
+      await press(key)
+      await checkBlock(prefix + image)
+      await checkBlockCaret('.cm-image-embed', before)
       await page.keyboard.type('Q')
-      await checkBlock(expected)
+      await checkBlock(prefix + (before ? 'Q\n' + image : image + '\nQ'))
+      await press('ControlOrMeta+z')
+      await checkBlock(prefix + image)
       await closeBlock()
     }
     const labels = ['![Logo](assets/Logo.png)', '![[assets/Logo.png]]', '[![[assets/Logo.png]]](https://example.org)'].join('\n')
@@ -489,9 +581,16 @@ async function checkEditor() {
     await page.evaluate(() => window.block.undo())
     await checkBlock(visual)
     await page.locator('.cm-footnote').click()
-    await page.getByRole('button', { name: 'Go to footnote' }).click()
-    assert.equal(await page.evaluate(() => window.block.head()), visual.lastIndexOf('[^a]'))
-    await page.locator('.cm-footnote-number').click()
+    assert.equal(await page.evaluate(() => window.block.head()), visual.indexOf('A note.'))
+    assert.ok(await page.locator('.cm-footnote-number').evaluate(number => {
+      const note = number.closest('.cm-footnote-definition')
+      const back = note.querySelector('.cm-footnote-return')
+      const reference = document.querySelector('.cm-footnote')
+      return number.tagName === 'SPAN' && getComputedStyle(number).color === getComputedStyle(note).color &&
+        parseFloat(getComputedStyle(note).fontSize) < parseFloat(getComputedStyle(reference.closest('.cm-line')).fontSize) &&
+        getComputedStyle(back).color === getComputedStyle(reference).color
+    }))
+    await page.getByRole('button', { name: 'Return to reference 1' }).click()
     assert.equal(await page.evaluate(() => window.block.head()), visual.indexOf('[^a]'))
     await checkBlock(visual)
     await page.locator('.cm-property-value textarea').fill('Edited')
@@ -518,38 +617,150 @@ async function checkEditor() {
       await closeBlock()
     }
 
+    for (const citation of [
+      'lookout[^a].', 'lookout.[^a]', '**lookout**[^a][^a].', '[[lookout]][^a].',
+      '***lookout***[^a].', '_lookout[^a]_.', 'lookout[^a]&hellip;', '[lookout[^a]](https://example.com).',
+      '` lookout `[^a].', '**`lookout`**[^a].', 'presentation[^a].', '`presentation`[^a].', '` presentation `[^a].',
+    ]) {
+      const word = citation.includes('lookout') ? 'lookout' : 'presentation'
+      const spaces = citation.startsWith('_') ? 1 : word === 'presentation' ? 20 : 0
+      const wrapped = `We followed the trail to the ${citation}\n\n[^a]: We stopped for lunch beside the river.` +
+        ' '.repeat(spaces)
+      await startBlock(wrapped)
+      const wrapping = await page.evaluate(async ({ text, start }) => {
+        await document.fonts.ready
+        const { view } = window.block
+        const refs = [...view.dom.querySelectorAll('.cm-footnote')]
+        const back = view.dom.querySelector('.cm-footnote-return')
+        const line = refs[0].closest('.cm-line')
+        const note = back.closest('.cm-line')
+        const endOfLine = view.state.doc.line(1).to
+        const sameRow = (a, b) => a.top < b.bottom && b.top < a.bottom
+        // Force a break just before each button and the last character, independent of font metrics.
+        const left = line.getBoundingClientRect().left
+        const ends = [...refs.map(ref => ref.getBoundingClientRect().right), view.coordsAtPos(endOfLine, -1).left]
+        const together = ends.every(end => {
+          line.style.width = end - left - 1 + 'px'
+          const word = view.coordsAtPos(start)
+          return refs.every(ref => sameRow(word, ref.getBoundingClientRect())) &&
+            sameRow(word, view.coordsAtPos(endOfLine, -1))
+        })
+        note.style.width = back.getBoundingClientRect().right - note.getBoundingClientRect().left - 1 + 'px'
+        const arrow = back.getBoundingClientRect()
+        return {
+          together,
+          return: sameRow(arrow, view.coordsAtPos(text.indexOf('river'))) &&
+            arrow.right <= note.getBoundingClientRect().right + 1,
+          caret: Math.abs(view.coordsAtPos(text.length).left - arrow.left) < 2,
+        }
+      }, { text: wrapped, start: wrapped.indexOf(word) })
+      assert.deepEqual(wrapping, { together: true, return: true, caret: true }, citation)
+      if (citation.includes('`')) assert.deepEqual(await page.locator('.tok-inline-code').allTextContents(), [word])
+      await checkBlock(wrapped)
+      await closeBlock()
+    }
+
+    for (const [source, code] of [
+      ['See[^a]:`--flag`', '--flag'], ['See[^a].`.env`', '.env'],
+      ['`run presentation`[^a]', 'run presentation'],
+    ]) {
+      const wrapped = source + '\n\n[^a]: Command line.'
+      await startBlock(wrapped)
+      assert.deepEqual(await page.locator('.tok-inline-code').allTextContents(), [code])
+      await checkBlock(wrapped)
+      await closeBlock()
+    }
+
+    const longLink = 'We followed the [trail to\nthe lookout](https://example.com/trails/north-ridge/lookout-point)[^a].'
+    const word = 'word'.repeat(42)
+    for (const text of [
+      longLink, 'Lookout' + '[^a]'.repeat(40) + '.', 'averylongword'.repeat(12) + '[^a].',
+      '`' + word + '`[^a].', '[' + word + '](url)[^a].', 'Lookout[^a]' + '&hellip;'.repeat(45),
+      'Lookout[^a]' + '\\.'.repeat(80), 'W'.repeat(20) + '[^a].',
+      'W'.repeat(20) + '[^a]'.repeat(4),
+    ]) {
+      const wrapped = text + '\n\n[^a]: The western ridge.' + ' '.repeat(90)
+      await startBlock(wrapped)
+      const layout = await page.locator('.cm-footnote').first().evaluate(ref => {
+        const note = window.block.view.dom.querySelector('.cm-footnote-return').closest('.cm-line')
+        const row = ref.closest('.cm-line')
+        const refs = row.querySelectorAll('.cm-footnote')
+        let widest = 0
+        let splitPair = false
+        for (const width of [195, 203, 211, 220, 272, 326, 342]) {
+          for (const line of [row, note]) {
+            line.style.width = width + 'px'
+            widest = Math.max(widest, line.scrollWidth - line.clientWidth)
+          }
+          for (let i = 1; i < refs.length; i += 2) {
+            if (refs[i].getBoundingClientRect().top !== refs[i - 1].getBoundingClientRect().top) splitPair = true
+          }
+        }
+        return { overflow: widest > 1, splitPair }
+      })
+      assert.deepEqual(layout, { overflow: false, splitPair: false }, text)
+      if (text.startsWith('`')) assert.deepEqual(await page.locator('.tok-inline-code').allTextContents(), [word])
+      await checkBlock(wrapped)
+      await closeBlock()
+    }
+
     const footnoteDoc = 'Text[^a].\n\nBody\n\n[^a]: Old note'
     await startBlock(footnoteDoc)
-    const footnoteText = page.getByRole('textbox', { name: 'Footnote text', exact: true })
-    await page.locator('.cm-footnote').click()
-    await footnoteText.fill('My draft')
+    const reference = page.locator('.cm-footnote')
+    assert.equal(await reference.getAttribute('title'), 'Old note')
+    await reference.click()
+    assert.equal(await page.evaluate(() => window.block.head()), footnoteDoc.indexOf('Old note'))
+    await press('ControlOrMeta+Backspace')
+    await press('Alt+Backspace')
+    await checkBlock(footnoteDoc)
+    await press('End')
+    await press('Shift+Home')
+    await page.keyboard.type('Replacement')
+    await checkBlock(footnoteDoc.replace('Old note', 'Replacement'))
+    await press('ControlOrMeta+z')
+    await checkBlock(footnoteDoc)
+    await reference.click()
+    assert.ok(await page.evaluate(() => window.block.view.hasFocus))
+    assert.equal(await page.getByRole('textbox', { name: 'Footnote text' }).count(), 0)
+    await page.keyboard.type('Local ')
+    await checkBlock(footnoteDoc.replace('Old note', 'Local Old note'))
     await page.evaluate(() => window.block.replaceFromPeer(0, 0, 'Peer '))
-    assert.equal(await footnoteText.inputValue(), 'My draft')
-    assert.ok(await footnoteText.evaluate(input => input === document.activeElement))
-    await press('Enter')
-    const savedFootnote = 'Peer ' + footnoteDoc.replace('Old note', 'My draft')
-    await checkBlock(savedFootnote)
-    await page.locator('.cm-footnote').click()
-    await footnoteText.fill('Local text')
-    await page.evaluate(doc => window.block.replaceFromPeer(doc.indexOf('My draft'), doc.length, 'Peer text'), savedFootnote)
-    await press('Enter')
-    await checkBlock(savedFootnote.replace('My draft', 'Peer text'))
-    assert.equal(await footnoteText.inputValue(), 'Local text')
-    await page.getByRole('button', { name: 'Keep mine' }).click()
-    await checkBlock(savedFootnote.replace('My draft', 'Local text'))
+    const shiftedNote = 'Peer ' + footnoteDoc.replace('Old note', 'Local Old note')
+    await page.evaluate(doc => window.block.replaceFromPeer(doc.indexOf('Old note'), doc.length, 'peer text'), shiftedNote)
+    await checkBlock(shiftedNote.replace('Old note', 'peer text'))
+    assert.equal(await reference.getAttribute('title'), 'Local peer text')
+    await page.locator('.cm-footnote-return').click()
+    assert.equal(await page.evaluate(() => window.block.head()), shiftedNote.indexOf('[^a]'))
+    await page.evaluate(() => window.block.undo())
+    await checkBlock('Peer ' + footnoteDoc.replace('Old note', 'peer text'))
     await closeBlock()
 
-    const moved = 'Intro\n\n' + footnoteDoc + '\n\nParagraph.'.repeat(24)
+    const moved = 'Intro[^a]\n\n' + footnoteDoc + '\n\nParagraph.'.repeat(24)
     await startBlock(moved)
     await page.evaluate(() => window.block.replaceFromPeer(5, 5, 'duction'))
     const updated = moved.replace('Intro', 'Introduction')
     await checkBlock(updated)
     await page.evaluate(() => window.block.focus(0))
-    await page.locator('.cm-footnote').click()
-    await page.getByRole('button', { name: 'Go to footnote' }).click()
-    assert.equal(await page.evaluate(() => window.block.head()), updated.lastIndexOf('[^a]'))
+    await page.locator('.cm-footnote').nth(1).click()
+    assert.equal(await page.evaluate(() => window.block.head()), updated.indexOf('Old note'))
+    await page.evaluate(() => window.block.replaceFromPeer(0, 0, 'Earlier[^a]. '))
+    const shifted = 'Earlier[^a]. ' + updated
+    await page.locator('.cm-footnote-return').press('Enter')
+    assert.equal(await page.evaluate(() => window.block.head()), shifted.indexOf('[^a].\n'))
+    await checkBlock(shifted)
+    await closeBlock()
+
+    // An edit above the viewport must also move decorations for retained CRs.
+    const distant = 'First[^r]\r\n\r\nSecond[^R]' + '\r\n\r\nParagraph.'.repeat(100) + '\r\n\r\n[^r]: The definition.\r\n'
+    await startBlock(distant)
+    await page.evaluate(() => window.block.focus(0))
+    await page.locator('.cm-footnote').nth(1).click()
+    await page.waitForFunction(() => window.block.view.viewport.from > 0 && !document.querySelector('.cm-footnote'))
+    const prefix = 'Added reference.[^r]\r\n'
+    await page.evaluate(text => window.block.replaceFromPeer(0, 0, text), prefix)
     await page.locator('.cm-footnote-return').click()
-    assert.equal(await page.evaluate(() => window.block.head()), updated.indexOf('[^a]'))
+    assert.equal(await page.evaluate(() => window.block.head()), (prefix + distant).indexOf('[^R]'))
+    await checkBlock(prefix + distant)
     await closeBlock()
 
     await startBlock('Comment here', 'no-button')
@@ -573,18 +784,130 @@ async function checkEditor() {
     await page.getByRole('button', { name: 'Keep mine' }).click()
     await checkBlock('---\nwriter: Bob\n---\nBody')
     await closeBlock()
-    await startBlock('Body', 'bubble')
+    await startBlock('', 'bubble')
+    await page.keyboard.type('/footnote')
+    const footnoteOption = page.locator('.cm-slashMenuItem').filter({ hasText: 'Footnote' })
+    await footnoteOption.locator('[data-symbol="text-footnote"]').waitFor()
+    await footnoteOption.click()
+    await checkBlock('[^1]\n\n[^1]: ')
+    assert.ok(await page.evaluate(() => window.block.view.hasFocus))
+    await page.keyboard.type('Explanation')
+    await press('Shift+Enter')
+    await page.keyboard.type('Continued')
+    await checkBlock('[^1]\n\n[^1]: Explanation\n    Continued')
+    await press('Enter')
+    await page.keyboard.type('Body')
+    await checkBlock('[^1]\n\n[^1]: Explanation\n    Continued\n\nBody')
+    await page.locator('.cm-footnote-return').click()
+    assert.equal(await page.evaluate(() => window.block.head()), 0)
+    await closeBlock()
+
     // Send the physical key. A literal lowercase letter forces Firefox to report
     // an unshifted key, so CodeMirror runs Find or Undo before the shifted binding.
-    await page.keyboard.press('ControlOrMeta+Shift+KeyF')
-    const noteInput = page.getByRole('textbox', { name: 'Footnote text' })
-    await noteInput.fill('Explanation')
-    await page.keyboard.press('Enter')
-    await checkBlock('Body[^1]\n\n[^1]: Explanation')
-    await page.keyboard.press('Backspace')
-    await checkBlock('Body')
+    await startBlock('Body', 'bubble')
+    await press('ControlOrMeta+Shift+KeyF')
+    await checkBlock('Body[^1]\n\n[^1]: ')
+    await press('Backspace')
+    await checkBlock('Body[^1]\n\n[^1]: ')
+    await page.keyboard.type('Explanation')
+    await page.locator('.cm-footnote-return').click()
+    await press('Delete')
+    await checkBlock('Body\n\n[^1]: Explanation')
     await page.evaluate(() => window.block.undo())
     await checkBlock('Body[^1]\n\n[^1]: Explanation')
+    await closeBlock()
+
+    for (const source of [false, true]) {
+      await startBlock('Use `id`.', 'bubble')
+      if (source) await page.evaluate(() => window.block.sourceMode())
+      await page.evaluate(() => window.block.focus(8))
+      await press('ControlOrMeta+Shift+KeyF')
+      const empty = 'Use `id`[^1].\n\n[^1]: '
+      await checkBlock(empty)
+      await page.evaluate(pos => window.block.replaceFromPeer(pos, pos, 'Shared'), empty.length)
+      await press('ControlOrMeta+z')
+      await checkBlock('Use `id`.\n\n[^1]: Shared')
+      await press('ControlOrMeta+Shift+KeyZ')
+      await checkBlock(empty + 'Shared')
+      await closeBlock()
+
+      const original = 'First. Second[^1]. Third[^2].\n\n[^1]: Second\n\n[^2]: Third'
+      await startBlock(original, 'bubble')
+      if (source) await page.evaluate(() => window.block.sourceMode())
+      await page.evaluate(() => window.block.focus(5))
+      await press('ControlOrMeta+Shift+KeyF')
+      const inserted = original.replace('First.', 'First[^3].') + '\n\n[^3]: '
+      await checkBlock(inserted)
+      assert.equal(await page.evaluate(() => window.block.head()), inserted.length)
+      assert.ok(await page.evaluate(() => window.block.view.hasFocus))
+      await page.keyboard.type('First')
+      await checkBlock(inserted + 'First')
+      assert.deepEqual(await page.locator('.cm-footnote-number').allTextContents(), source ? [] : ['2', '3', '1'])
+      assert.deepEqual(await page.locator('.cm-footnote-label').allTextContents(), source ? ['3', '1', '2', '1', '2', '3'] : [])
+      await press('ControlOrMeta+z')
+      await checkBlock(inserted)
+      await press('ControlOrMeta+z')
+      await checkBlock(original)
+      await page.evaluate(() => window.block.focus(5))
+      await page.keyboard.type('[^')
+      const suggestions = page.getByRole('listbox', { name: 'Footnotes' })
+      await suggestions.waitFor()
+      assert.equal(await suggestions.getByRole('option').count(), 2)
+      await press('ArrowDown')
+      await press('Enter')
+      await checkBlock(original.replace('First.', 'First[^2].'))
+      await closeBlock()
+    }
+    // A closing bracket already in the note must not swallow further typing.
+    const preclosed = 'Here].\n\n[^1]: One\n\n[^10]: Ten'
+    await startBlock(preclosed, 'bubble')
+    await page.evaluate(() => window.block.focus(4))
+    await page.keyboard.type('[^1')
+    await press('Backspace')
+    await checkBlock(preclosed.replace('Here', 'Here[^'))
+    await page.keyboard.type('10')
+    await press('Enter')
+    await checkBlock(preclosed.replace('Here', 'Here[^10'))
+    await closeBlock()
+
+    // Never silently cite a different definition when a peer changes the results.
+    const remaining = 'Here.\n\n[^A]: First summit'
+    const withChoice = remaining + '\n\n[^Ridge]: Third summit'
+    for (const query of ['[^', '[^summit']) {
+      await startBlock(withChoice, 'bubble')
+      await page.evaluate(() => window.block.focus(4))
+      await page.keyboard.type(query)
+      await press('ArrowDown')
+      const selected = page.getByRole('option', { selected: true })
+      assert.ok((await selected.textContent()).includes('[^Ridge]'))
+      const prefix = remaining.replace('Here.', 'Here' + query + '.')
+      const replacement = query === '[^' ? '' : '\n\n[^Ridge]: Trail'
+      await page.evaluate(([from, text]) => window.block.replaceFromPeer(from, window.block.read()[0].length, text), [prefix.length, replacement])
+      await selected.waitFor({ state: 'detached' })
+      await press('Enter')
+      await checkBlock(prefix + replacement)
+      await press('ArrowDown')
+      await press('Enter')
+      await checkBlock(remaining.replace('Here.', 'Here[^A].') + replacement)
+      await closeBlock()
+    }
+    await startBlock(withChoice, 'bubble')
+    await page.evaluate(() => window.block.focus(4))
+    await page.keyboard.type('[^rd')
+    const activeMenu = page.getByRole('listbox', { name: 'Footnotes' })
+    await activeMenu.waitFor()
+    await page.evaluate(() => window.block.replaceFromPeer(7, 7, 'i'))
+    await activeMenu.waitFor({ state: 'detached' })
+    await checkBlock(withChoice.replace('Here.', 'Here[^rid.'))
+    await closeBlock()
+    const reuseDoc = 'Here. Map[^42].\n\n[^42]: Trail map\n\n[^Ridge]: Lunch at the summit'
+    await startBlock(reuseDoc, 'bubble')
+    await page.evaluate(() => window.block.focus(4))
+    await page.keyboard.type('[^summit')
+    await page.getByRole('option', { selected: true }).click()
+    await checkBlock(reuseDoc.replace('Here.', 'Here[^Ridge].'))
+    await press('ControlOrMeta+z')
+    await checkBlock(reuseDoc.replace('Here.', 'Here[^summit.'))
     await closeBlock()
     await startBlock('Body')
     await page.evaluate(() => window.block.addProperty())
@@ -1012,6 +1335,35 @@ async function checkEditor() {
       await checkBlock('Peer ' + original.replace('x^2', 'peer'))
       await closeBlock()
     }
+    // An outside click should save without moving the caret back to the formula.
+    for (const formula of ['$x$', '$$\nx\n$$']) {
+      const original = 'Before\n\n' + formula + '\n\nAfter'
+      await startBlock(original, 'bubble')
+      const rendered = page.locator('.katex-html')
+      const after = page.locator('.cm-line').filter({ hasText: 'After' })
+      const afterWidth = await after.evaluate(el => el.clientWidth)
+      const clickAfter = () => after.click({ position: { x: afterWidth - 12, y: 10 } })
+      await rendered.click()
+      await latex.fill('x + y')
+      await clickAfter()
+      await latex.waitFor({ state: 'detached' })
+      const saved = original.replace('x', 'x + y')
+      await checkBlock(saved)
+      assert.equal(await page.evaluate(() => window.block.view.hasFocus && window.block.head()), saved.length)
+      await press('ControlOrMeta+z')
+      await checkBlock(original)
+
+      await rendered.click()
+      await latex.fill('\\frac{1}{')
+      await clickAfter()
+      await mathPopover.getByRole('status').filter({ hasText: 'Invalid LaTeX syntax.' }).waitFor()
+      assert.ok(await latex.evaluate(el => document.activeElement === el))
+      await checkBlock(original)
+      await press('Escape')
+      await latex.waitFor({ state: 'detached' })
+      await checkBlock(original)
+      await closeBlock()
+    }
     // Native MathML can squeeze matrices together and center each aligned row independently.
     const aligned = String.raw`\begin{aligned}
 f(x) &= \int_{-\infty}^{\infty} e^{-x^2} \, dx = \sqrt{\pi} \\
@@ -1105,19 +1457,13 @@ f(x) &= \int_{-\infty}^{\infty} e^{-x^2} \, dx = \sqrt{\pi} \\
     const equation = '$$\nx^2\n$$'
     await checkBlock(equation)
     const equationButton = page.locator('button.cm-rendered-DisplayMath')
-    const caretBelow = () => page.waitForFunction(() => {
-      const block = document.querySelector('.cm-rendered-DisplayMath').getBoundingClientRect()
-      const cursor = document.querySelector('.cm-cursor')?.getBoundingClientRect()
-      return cursor && cursor.height > 0 && cursor.height < block.height &&
-        cursor.top >= block.bottom - 1 && Math.abs(cursor.left - block.left) < 3
-    })
-    await caretBelow()
+    await checkBlockCaret('.cm-rendered-DisplayMath', false)
     await page.evaluate(() => window.block.focus(0))
     await equationButton.click()
     await latex.waitFor()
     await press('Escape')
     await latex.waitFor({ state: 'detached' })
-    await caretBelow()
+    await checkBlockCaret('.cm-rendered-DisplayMath', false)
     await page.keyboard.type('Below')
     await checkBlock(equation + '\nBelow')
     await closeBlock()

@@ -284,12 +284,28 @@ const keys = [
   'Tab',
   'Shift-Tab',
 ]
+function moveWithinCell(view: EditorView, down: boolean) {
+  const { state } = view
+  const { main } = state.selection
+  if (!main.empty) return false
+  const cell = activeCell(state)
+  if (!cell || cell.from === cell.to) return false
+  const here = view.coordsAtPos(main.head, down ? 1 : -1)
+  const edge = down ? view.coordsAtPos(cell.to, -1) : view.coordsAtPos(cell.from, 1)
+  if (!here || !edge || (down ? edge.top < here.bottom : edge.bottom > here.top)) return false
+  const next = view.moveVertically(main, down)
+  if (next.head === main.head || !contains(cell, next.head, next.head)) return false
+  view.dispatch({ selection: next, scrollIntoView: true, userEvent: 'select' })
+  return true
+}
+
 export const tableKeys = Prec.highest([
   heldKey,
   keymap.of(
     keys.map((key) => ({
       key,
       run(view) {
+        if ((key === 'ArrowUp' || key === 'ArrowDown') && moveWithinCell(view, key === 'ArrowDown')) return true
         const spec = tableKey(view.state, key)
         if (!spec) return false
         view.dispatch(spec)

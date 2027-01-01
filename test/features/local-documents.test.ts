@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
 import '../fixtures/editor'
-import { Text } from '@codemirror/state'
+import { Compartment, Text } from '@codemirror/state'
 import { loadHints, saveHints } from '@/lib/editor/property-hints'
-import { act, fireEvent, renderHook, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { toast } from 'sonner'
 import { EditorView } from '@codemirror/view'
 import { markdownEditor } from '@/features/workspace/editor/setup'
 import { livePreview } from '@/lib/editor/live-preview'
+import { insertMathBlock } from '@/lib/editor/math'
+import { insertFootnote } from '@/lib/editor/footnotes'
 import { openFileSelect } from '@/lib/editor/inline-actions'
-import { attachmentTools, localMarkdown, localPath } from '@/features/workspace/local/attachments'
+import { attachmentTools, insertLocal, localMarkdown, localPath } from '@/features/workspace/local/attachments'
 import { connectFiles, type Entry } from '@/features/workspace/local/files'
 import { useLocalFiles } from '@/features/workspace/local/use-local-files'
 
@@ -43,6 +45,8 @@ async function setup() {
 }
 
 describe('local documents', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
   it('moves empty property type hints only after a successful local rename', async () => {
     const { local, post } = await setup()
     const previous = 'local:/Notes/Draft.md'
@@ -158,6 +162,58 @@ describe('local documents', () => {
     }
   })
 
+  it('refreshes missing and replaced local images without reloading on ordinary edits', async () => {
+    const postMessage = vi.fn().mockRejectedValueOnce(new Error('missing')).mockResolvedValue({ bytes: btoa('pixels') })
+    const disk = connectFiles({ postMessage })
+    const slot = new Compartment()
+    const tools = (revision: number) => [livePreview(), attachmentTools(disk, entry.id, vi.fn(), vi.fn(), revision)]
+    const create = vi.fn().mockReturnValueOnce('blob:one').mockReturnValueOnce('blob:two')
+    const release = vi.fn()
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = create
+      static revokeObjectURL = release
+    })
+    const view = new EditorView({
+      doc: '![Photo](photo.png)', parent: document.body, extensions: [markdownEditor, slot.of(tools(0))],
+    })
+    const src = () => view.dom.querySelector('.cm-preview-image')?.getAttribute('src')
+    try {
+      await waitFor(() => expect(view.dom.querySelector('.cm-image-fallback')).toBeTruthy())
+      view.dispatch({ effects: slot.reconfigure(tools(1)) })
+      await waitFor(() => expect(src()).toBe('blob:one'))
+      view.dispatch({ changes: { from: 2, to: 7, insert: 'New alt' } })
+      view.dispatch({ effects: slot.reconfigure(tools(1)) })
+      expect(postMessage).toHaveBeenCalledTimes(2)
+      view.dispatch({ effects: slot.reconfigure(tools(2)) })
+      await waitFor(() => expect(src()).toBe('blob:two'))
+      expect(release).toHaveBeenCalledWith('blob:one')
+      expect(view.state.sliceDoc()).toBe('![New alt](photo.png)')
+    } finally {
+      view.destroy()
+    }
+    expect(release).toHaveBeenCalledWith('blob:two')
+  })
+
+  it('maps a dropped attachment past a property edit before handing off to the disk', async () => {
+    const { local, post } = await setup()
+    const doc = '---\ntitle: One\n---\nBody to keep'
+    post.mockResolvedValueOnce({ bytes: btoa(doc), version: 'first' })
+    await act(() => local().select(entry, [folder]))
+    const view = new EditorView({ doc, parent: document.body, extensions: [markdownEditor, livePreview()] })
+    local().editor.current = view
+    try {
+      const field = await screen.findByLabelText('title')
+      field.focus()
+      fireEvent.input(field, { target: { value: 'Changed title' } })
+      post.mockResolvedValueOnce('token').mockResolvedValueOnce(['thing.pdf'])
+      act(() => { insertLocal(view, local().attach, 'drop', doc.indexOf('to keep')) })
+      await waitFor(() => expect(local().busy).toBe(false))
+      expect(view.state.sliceDoc()).toBe('---\ntitle: Changed title\n---\nBody [thing.pdf](thing.pdf)to keep')
+    } finally {
+      view.destroy()
+    }
+  })
+
   it('routes picker effects locally and releases image URLs after edits reuse the widget', async () => {
     const postMessage = vi.fn(async () => ({ bytes: btoa('pixels') }))
     const attach = vi.fn(async () => {})
@@ -186,7 +242,6 @@ describe('local documents', () => {
       expect(open).toHaveBeenCalledWith('file.pdf')
     } finally {
       view.destroy()
-      vi.unstubAllGlobals()
     }
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:local')
   })
@@ -348,6 +403,47 @@ describe('local documents', () => {
     expect(navigate).toHaveBeenCalledOnce()
     expect(post).toHaveBeenCalledWith({ action: 'saveNew', name: 'New note.md', text: draft.toString() })
     expect(local().dirty).toBe(false)
+  })
+
+  it('saves a local footnote directly while the caret is in the definition', async () => {
+    const { local, post } = await setup()
+    await act(() => local().newNote())
+    const view = new EditorView({ doc: draft, parent: document.body, extensions: [markdownEditor, livePreview()] })
+    local().editor.current = view
+    try {
+      insertFootnote(view, draft.length)
+      view.dispatch(view.state.replaceSelection('Explanation'), { userEvent: 'input.type' })
+      await act(() => local().edit(view.state.doc))
+      await act(() => local().save('save'))
+      expect(post).toHaveBeenCalledWith({
+        action: 'saveNew', name: 'New note.md', text: draft.toString() + '[^1]\n\n[^1]: Explanation',
+      })
+      expect(local().dirty).toBe(false)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('keeps a local math draft when Save is chosen before insertion', async () => {
+    const { local, post, choose } = await setup()
+    await act(() => local().newNote())
+    const view = new EditorView({ doc: draft, parent: document.body, extensions: [markdownEditor, livePreview()] })
+    local().editor.current = view
+    const leave = vi.fn(async () => {})
+    try {
+      view.dispatch({ effects: insertMathBlock(draft.length) })
+      const field = await screen.findByLabelText<HTMLTextAreaElement>('LaTeX')
+      fireEvent.input(field, { target: { value: 'Unsaved math' } })
+      await act(() => local().edit(draft, true))
+      act(() => { void local().leave(leave) })
+      await choose('save')
+      expect(local().dirty).toBe(true)
+      expect(post.mock.calls.some(([message]) => message.action === 'saveNew')).toBe(false)
+      expect(leave).not.toHaveBeenCalled()
+      expect(field.value).toBe('Unsaved math')
+    } finally {
+      view.destroy()
+    }
   })
 
   it('uses the latest text for the first save, then keeps the chosen name', async () => {

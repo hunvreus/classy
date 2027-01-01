@@ -1,5 +1,6 @@
 import {
   EditorSelection,
+  findClusterBreak,
   StateField,
   Transaction,
   type EditorState,
@@ -35,6 +36,11 @@ export const tableTarget = StateField.define<Target | null>({
         restoreBelow: old?.kind === 'after' && old.below,
       }
     if (tr.isUserEvent('select.cell')) return { kind: 'cell' }
+    if (tr.isUserEvent('select.pointer') && tr.selection.ranges.length === 1 && !tr.selection.main.empty) {
+      const { from, to } = tr.selection.main
+      const at = positionAt(tr.startState, from)
+      if (at && from === cellAt(at).from && to === cellAt(at).to) return { kind: 'cell' }
+    }
     // A click inside a cell has association zero, even at the end of the note.
     const { empty, head, assoc } = tr.selection.main
     if (tr.isUserEvent('select.pointer') && empty && assoc && head === tr.newDoc.length) {
@@ -290,21 +296,36 @@ export function tableSelection(tr: Transaction) {
 export const tableMouse = EditorView.mouseSelectionStyle.of((view, event) => {
   if (
     event.button !== 0 ||
-    event.detail !== 1 ||
+    event.detail < 1 ||
     (!event.shiftKey && (event.ctrlKey || event.metaKey)) ||
     (event.target instanceof Element && event.target.closest('button'))
   )
     return null
   const down = pointedCell(view, event.target)
   if (!down) return null
-  const pos = (e: MouseEvent) => view.posAtCoords({ x: e.clientX, y: e.clientY }, false)
-  const origin = event.shiftKey ? tableAnchor(view.state) : pos(event)
-  if (origin === null) return null
-  const start = event.shiftKey ? tablePosition(view.state, origin) : down
+  const pos = (e: MouseEvent) => view.posAndSideAtCoords({ x: e.clientX, y: e.clientY }, false)
+  const origin = event.shiftKey ? tableAnchor(view.state) : null
+  if (event.shiftKey && origin === null) return null
+  const start = origin === null ? down : tablePosition(view.state, origin)
   if (!start || start.table.from !== down.table.from) return null
-  const anchor = cellOffset(start, origin)
   const doc = view.state.doc
-  let last = EditorSelection.single(anchor)
+  // The default triple-click selects a Markdown line including its newline.
+  // Keep every click count inside the same cell boundaries as a drag.
+  function range(at: TablePosition, e: MouseEvent) {
+    const cell = cellAt(at)
+    if (event.detail >= 3 || cell.from === cell.to) return cell
+    const { pos: point, assoc } = pos(e)
+    const offset = cellOffset(at, point)
+    if (event.detail === 1 || event.shiftKey) return { from: offset, to: offset }
+    const value = doc.sliceString(cell.from, cell.to)
+    const left = offset === cell.to || (offset > cell.from && assoc < 0)
+    const from = left ? cell.from + findClusterBreak(value, offset - cell.from, false) : offset
+    const word = view.state.wordAt(from)
+    if (word && word.to > from) return { from: cellOffset(at, word.from), to: cellOffset(at, word.to) }
+    return { from, to: cell.from + findClusterBreak(value, from - cell.from) }
+  }
+  const initial = origin === null ? range(start, event) : EditorSelection.cursor(cellOffset(start, origin))
+  let last = EditorSelection.single(initial.from, initial.to)
   return {
     update() {},
     get(e) {
@@ -314,10 +335,12 @@ export const tableMouse = EditorView.mouseSelectionStyle.of((view, event) => {
       // Crossing a grid line or dragging past the edge must never expand
       // the selection into an unrelated paragraph or another table.
       if (!end || end.table.from !== start.table.from) return last
-      last =
-        start.row === end.row && start.col === end.col
-          ? EditorSelection.single(anchor, cellOffset(end, pos(e)))
-          : selectCells(start, end)
+      if (start.row === end.row && start.col === end.col) {
+        const current = e === event && !event.shiftKey ? initial : range(end, e)
+        last = current.from < initial.from
+          ? EditorSelection.single(initial.to, current.from)
+          : EditorSelection.single(initial.from, current.to)
+      } else last = selectCells(start, end)
       return last
     },
   }

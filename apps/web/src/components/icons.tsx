@@ -14,7 +14,7 @@ import {
   DragDropVerticalIcon,
   Root01Icon,
   MathIcon,
-  SuperscriptIcon,
+  TextFootnoteIcon,
   SquareActivityIcon,
   ArrowDown02Icon,
   ArrowDownToLineIcon,
@@ -132,7 +132,7 @@ export const AlertCircle = /* @__PURE__ */ icon(AlertCircleIcon, "alert-circle")
 export const Grip = /* @__PURE__ */ icon(DragDropVerticalIcon, "grip");
 export const InlineMath = /* @__PURE__ */ icon(Root01Icon, "root-01");
 export const MathBlock = /* @__PURE__ */ icon(MathIcon, "math");
-export const Superscript = /* @__PURE__ */ icon(SuperscriptIcon, "superscript");
+export const Footnote = /* @__PURE__ */ icon(TextFootnoteIcon, "text-footnote");
 export const Activity = /* @__PURE__ */ icon(SquareActivityIcon, "square-activity");
 export const ArrowDown = /* @__PURE__ */ icon(ArrowDown02Icon, "arrow-down-02");
 export const ArrowDownToLine = /* @__PURE__ */ icon(ArrowDownToLineIcon, "arrow-down-to-line");

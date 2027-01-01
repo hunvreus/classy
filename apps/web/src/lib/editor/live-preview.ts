@@ -8,22 +8,22 @@ import { CodeLanguage, visualFenceKeys, visualFenceNavigation } from './code-fen
 import { enclosingMarkdownLink } from './markdown-format'
 import { imageAlt } from './image-markdown'
 import { blockMarker, liveBlocks } from './live-blocks'
-import { cleanFootnotes, footnotes } from './footnotes'
-import { imageKeys, inlineKeys, visualKeys } from './visual-keys'
+import { blockBoundaryInput, imageKeys, inlineKeys, visualKeys } from './visual-keys'
 import { properties } from './properties'
-import { visualElements } from './visual-elements'
-import { referenceHref } from './references'
+import { citationGroups, visualElements } from './visual-elements'
+import { referenceHref, wikilinksIn } from './references'
 import { liveTables } from './live-tables'
 import { syntaxTree } from '@codemirror/language'
 import { yRemoteSelections, yRemoteSelectionsAnnotation } from '@/vendor/y-codemirror-next/y-remote-selections'
-import { canEdit, isBlockedContext, isEscaped, visualMode } from './helpers'
-import { RangeSet, type Range } from '@codemirror/state'
+import { canEdit, isBlockedContext, visualMode } from './helpers'
+import { Prec, RangeSet, type Range } from '@codemirror/state'
 import { BlockWrapper, Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from '@codemirror/view'
 
 import {
   FileEmbed,
   FileLabel,
   isImageEmbed,
+  imageEdge,
   resolveImage,
   imageElementAt,
   renderedEmbeds,
@@ -61,19 +61,6 @@ const copyHeading = Decoration.widget({ widget: new HeadingLink(), side: -1 })
 type Files = () => Target[]
 const codeBlocks = new Set(['FencedCode'])
 const emphasis = new Set(['Emphasis', 'StrongEmphasis', 'InlineCode', 'Strikethrough'])
-
-const blockedEmbeds = new Set([
-  'InlineMath',
-  'DisplayMath',
-  'FencedCode',
-  'CodeBlock',
-  'InlineCode',
-  'CodeText',
-  'Frontmatter',
-  'HTMLBlock',
-  'Table',
-  'URL',
-])
 
 const codeBlock = BlockWrapper.create({ tagName: 'div', attributes: { class: 'cm-code-block' } })
 
@@ -146,14 +133,8 @@ function render(view: EditorView, fileAt: ReturnType<typeof workspaceFiles>) {
   const seen = new Set<number>()
   for (const { from, to } of view.visibleRanges) {
     const wiki: { from: number; to: number }[] = []
-    for (const match of state.sliceDoc(from, to).matchAll(/!?\[\[([^\[\]\n]+)\]\]/g)) {
-      const start = from + match.index
-      const end = start + match[0].length
-      const line = state.doc.lineAt(start)
-      if (isBlockedContext(state, start + 1, blockedEmbeds) || isEscaped(line.text, start - line.from)) continue
-      const source = match[0]
-      const embed = source.startsWith('!')
-      const { target: path, alias } = splitWikilink(match[1])
+    for (const { start, end, source, embed, label: raw } of wikilinksIn(state, from, to, true)) {
+      const { target: path, alias } = splitWikilink(raw)
       const label = alias ? end - 2 - alias.length : start + (embed ? 3 : 2)
       const target = path.split('#')[0].trim()
       const file = embed ? resolveEmbed(target) : undefined
@@ -241,12 +222,14 @@ function render(view: EditorView, fileAt: ReturnType<typeof workspaceFiles>) {
     })
   }
   const decorations = Decoration.set(ranges, true)
+  const atomic = decorations.update({ filter: (_, __, value) => value.spec.atomic })
   return {
     filesByPosition,
     blocks: RangeSet.of(blocks, true),
     decorations,
     spans,
-    atomic: decorations.update({ filter: (_, __, value) => value.spec.atomic }),
+    atomic,
+    ...citationGroups(view, atomic, spans),
   }
 }
 
@@ -266,6 +249,7 @@ export function livePreview(
     visualMode.of(true),
     visualFenceNavigation,
     visualFenceKeys,
+    imageEdge,
     imageKeys,
     EditorView.decorations.compute(['selection', 'doc'], (state) => {
       const line = state.doc.lineAt(state.selection.main.head)
@@ -301,9 +285,8 @@ export function livePreview(
       resolve: (path) => lookup.property(encodeURIComponent(path)),
     }),
     properties,
-    footnotes,
-    cleanFootnotes,
     visualElements,
+    blockBoundaryInput,
     liveTables,
     visualKeys,
     visualEmphasis,
@@ -321,9 +304,11 @@ export function livePreview(
           if (filesChanged) lookup = indexFiles()
           if (
             filesChanged ||
+            update.startState.facet(resolveImage) !== update.state.facet(resolveImage) ||
             update.transactions.some((tx) => tx.annotation(yRemoteSelectionsAnnotation)) ||
             update.docChanged ||
             update.viewportChanged ||
+            update.startState.field(visualElements, false) !== update.state.field(visualElements) ||
             canEdit(update.startState) !== canEdit(update.state) ||
             syntaxTree(update.startState) !== syntaxTree(update.state)
           ) {
@@ -334,6 +319,9 @@ export function livePreview(
       {
         decorations: (plugin) => plugin.rendered.decorations,
         provide: (plugin) => [
+          // Keep soft breaks inside existing marks so inline code keeps one padded background.
+          Prec.highest(EditorView.decorations.of((view) => view.plugin(plugin)?.rendered.breaks ?? Decoration.none)),
+          EditorView.outerDecorations.of((view) => view.plugin(plugin)?.rendered.citations ?? Decoration.none),
           EditorView.blockWrappers.of((view) => view.plugin(plugin)?.rendered.blocks ?? RangeSet.empty),
           renderedEmbeds.of((view) => view.plugin(plugin)?.rendered.filesByPosition),
           EditorView.atomicRanges.of((view) => view.plugin(plugin)?.rendered.atomic ?? Decoration.none),

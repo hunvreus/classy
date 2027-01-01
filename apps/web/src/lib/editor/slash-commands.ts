@@ -1,14 +1,15 @@
 import { suggestionMenu } from './suggestion-menu'
-import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension } from '@codemirror/state'
+import { EditorSelection, EditorState, Prec, StateEffect, StateField, type ChangeDesc, type Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
-import { openFootnote, footnotes } from "./footnotes"
-import { Info, MathBlock, Superscript, Code2, FileEmpty, FileImage, Heading1, Heading2, Heading3, Link, List, ListOrdered, ListTodo, Minus, Quote, Table, type IconComponent } from '@/components/icons'
+import { insertFootnote } from './footnotes'
+import { Info, MathBlock, Footnote, Code2, FileEmpty, FileImage, Heading1, Heading2, Heading3, Link, List, ListOrdered, ListTodo, Minus, Quote, Table, type IconComponent } from '@/components/icons'
 
 import { emptyTable } from './tables'
 import { tablePosition } from './table-selection'
 import { filePicker, openFileSelect, type FileSelectMode } from './inline-actions'
 import { canEdit, isBlockedContext, modulo, visualMode } from '@/lib/editor/helpers'
 import { insertMathBlock } from './math'
+import { hasPendingEmphasis } from './visual-emphasis'
 
 type Command = {
   label: string
@@ -37,7 +38,7 @@ const commands: Command[] = [
   { label: 'Quote', match: ['quote', 'blockquote'], icon: Quote, apply: (_, from, to) => ({ from, to, insert: '> ' }) },
   { label: 'Callout', match: ['alert', 'note', 'tip', 'warning'], icon: Info, apply: (_, from, to) => ({ from, to, insert: '> [!NOTE]\n> ' }) },
   { label: 'Math block', match: ['equation', 'latex'], icon: MathBlock, apply: (_, from, to) => ({ from, to, insert: '$$\n\n$$', cursorOffset: 3 }) },
-  { label: 'Footnote', match: ['footnote'], icon: Superscript, apply: (_, from, to) => ({ from, to, insert: '', footnote: true }) },
+  { label: 'Footnote', match: ['footnote'], icon: Footnote, apply: (_, from, to) => ({ from, to, insert: '', footnote: true }) },
   { label: 'Code Block', match: ['code', 'snippet', 'fence'], icon: Code2, apply: (_, from, to) => ({ from, to, insert: '```\n\n```', cursorOffset: 4 }) },
   { label: 'Table', match: ['table', 'grid'], icon: Table, apply: (_, from, to) => ({ from, to, insert: emptyTable }) },
   { label: 'Divider', match: ['divider', 'rule', 'separator', 'hr'], icon: Minus, apply: (_, from, to) => ({ from, to, insert: '---' }) },
@@ -58,15 +59,16 @@ const commands: Command[] = [
   },
 ]
 
-const openMenu = StateEffect.define<{ from: number; queryFrom: number; mode: MenuMode }>({
-  map(value, mapping) {
-    return {
-      from: mapping.mapPos(value.from),
-      queryFrom: mapping.mapPos(value.queryFrom),
-      mode: value.mode,
-    }
-  },
-})
+type Trigger = Omit<MenuState, 'selected'>
+function mapTrigger<T extends Trigger>(value: T, changes: ChangeDesc) {
+  return {
+    ...value,
+    from: changes.mapPos(value.from, value.mode === 'slash' ? 1 : -1),
+    queryFrom: changes.mapPos(value.queryFrom, -1),
+  }
+}
+
+const openMenu = StateEffect.define<Trigger>({ map: mapTrigger })
 const { closeMenu, moveSelection, extension } = suggestionMenu<MenuState>('slash')
 
 const menuField = StateField.define<MenuState | null>({
@@ -74,7 +76,7 @@ const menuField = StateField.define<MenuState | null>({
     return null
   },
   update(value, tr) {
-    let next = value
+    let next = value && tr.docChanged ? mapTrigger(value, tr.changes) : value
     let move = 0
     let opened = false
 
@@ -157,6 +159,10 @@ function applyCommand(view: EditorView, index: number) {
 
   const to = view.state.selection.main.from
   const result = command.apply(view.state.doc.sliceString(menu.from, to), menu.from, to)
+  if (result.footnote) {
+    view.dispatch({ effects: closeMenu.of(null) })
+    return insertFootnote(view, result.from, result.to)
+  }
   const math = command.label === 'Math block'
   if (math && view.state.facet(visualMode)) {
     view.dispatch({
@@ -199,7 +205,7 @@ function applyCommand(view: EditorView, index: number) {
           position: result.from,
         }),
       ]
-    : result.footnote ? [closeMenu.of(null), openFootnote.of({ pos: result.from })] : closeMenu.of(null)
+    : closeMenu.of(null)
 
   view.dispatch({
     changes: { from: result.from, to: result.to, insert: result.insert },
@@ -213,7 +219,6 @@ function applyCommand(view: EditorView, index: number) {
 }
 
 export const slashCommandsWithTrigger: Extension = [
-  footnotes,
   extension({
     field: menuField,
     position: menu => menu.queryFrom,
@@ -224,30 +229,21 @@ export const slashCommandsWithTrigger: Extension = [
     keymap.of([
       {
         key: '/',
-        preventDefault: true,
         run(view) {
-          if (!canEdit(view.state)) return false
-          const selection = view.state.selection.main
-          const line = view.state.doc.lineAt(selection.from)
-          const textBeforeCursor = view.state.doc.sliceString(line.from, selection.from)
-          const shouldOpenMenu = selection.empty && !tablePosition(view.state) && /(?:^|\s)$/.test(textBeforeCursor) && !isBlockedContext(view.state, selection.from)
-
-          view.dispatch(
-            view.state.update({
-              changes: { from: selection.from, to: selection.to, insert: '/' },
-              selection: EditorSelection.cursor(selection.from + 1),
-              scrollIntoView: true,
-              userEvent: 'input',
-            }),
-          )
-
-          if (shouldOpenMenu) {
-            queueMicrotask(() => {
-              const head = view.state.selection.main.from
-              view.dispatch({ effects: openMenu.of({ from: head - 1, queryFrom: head, mode: 'slash' }) })
-            })
-          }
-
+          const { state } = view
+          const { main, ranges } = state.selection
+          if (!canEdit(state) || !main.empty || ranges.length !== 1 || hasPendingEmphasis(state)) return false
+          const at = main.head
+          if (at && !/\s/.test(state.sliceDoc(at - 1, at))) return false
+          if (tablePosition(state) || isBlockedContext(state, at)) return false
+          view.dispatch({
+            changes: { from: at, insert: '/' },
+            selection: EditorSelection.cursor(at + 1),
+            scrollIntoView: true,
+            userEvent: 'input.type',
+          })
+          const head = view.state.selection.main.head
+          view.dispatch({ effects: openMenu.of({ from: head - 1, queryFrom: head, mode: 'slash' }) })
           return true
         },
       },

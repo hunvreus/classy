@@ -243,7 +243,8 @@ class BubbleTooltip implements TooltipView {
     const image = selectedImage(this.view, bubble ?? undefined)
     this.imageFrom = image?.from
     const formattingEnabled = canEdit(this.view.state) && (options.formattingEnabled || !!image || !!linkRequest)
-    if (!image && !options.commentEnabled && !formattingEnabled) {
+    this.dom.hidden = !image?.file && !options.commentEnabled && !formattingEnabled
+    if (this.dom.hidden) {
       this.root.render(null)
       return
     }

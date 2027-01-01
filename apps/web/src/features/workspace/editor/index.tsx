@@ -127,10 +127,10 @@ export function WorkspaceEditor({
     if (line) scrollToLine(view, line);
     else if (ready) toast.error("Heading not found.");
   }, [headingRequest, ready, viewRef]);
-  const propertyWarning = useRef<(() => void) | undefined>(undefined);
+  const pendingInputWarning = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => {
-    propertyWarning.current?.();
-    propertyWarning.current = undefined;
+    pendingInputWarning.current?.();
+    pendingInputWarning.current = undefined;
   }, [user.id, note.id]);
 
   const resumeAt = useRef<{
@@ -276,7 +276,8 @@ export function WorkspaceEditor({
 
   const scope = useContext(RecentWriters);
   const binding = useRef<ReturnType<typeof connectNote> | null>(null);
-  useEffect(() => { binding.current?.checkAccess(note.locked); }, [note.locked]);
+  const { locked, permissions: { canEditContent } } = note;
+  useEffect(() => { binding.current?.checkAccess(locked, canEditContent); }, [locked, canEditContent]);
   const reportIssue = useEffectEvent((issue: "none" | "offline" | "service") => {
     if (collabIssueRef.current === issue) return;
     collabIssueRef.current = issue;
@@ -408,7 +409,7 @@ export function WorkspaceEditor({
       effects: EditorView.scrollIntoView(range.from, { y: "center" }),
     });
     lastCommentScrollTargetRef.current = targetKey;
-  }, [commentScrollTarget, comments, viewRef]);
+  }, [commentScrollTarget, comments, ready, viewRef]);
 
   return (
     <>
@@ -418,10 +419,10 @@ export function WorkspaceEditor({
         view={viewRef}
         connect={connect}
         onEdit={(_, pending) => {
-          if (pending) propertyWarning.current ??= protectPendingWork("note");
+          if (pending) pendingInputWarning.current ??= protectPendingWork("note");
           else {
-            propertyWarning.current?.();
-            propertyWarning.current = undefined;
+            pendingInputWarning.current?.();
+            pendingInputWarning.current = undefined;
           }
         }}
         editable={editable}

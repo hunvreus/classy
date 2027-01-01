@@ -6,7 +6,6 @@ import type { EmbedTarget } from './link-format'
 import { toggleTask } from './live-blocks'
 import { livePreview } from './live-preview'
 import { indentMarkdownList, toggleMarkdownInline } from './markdown-commands'
-import { footnotes } from './footnotes'
 import { shortcuts } from './shortcuts'
 import { slashCommandsWithTrigger } from './slash-commands'
 
@@ -40,7 +39,6 @@ export function markdownTools({ visual, slashCommandsEnabled, suggestions = [], 
     slashCommandsEnabled ? slashCommandsWithTrigger : [],
     suggestions,
     visual ? livePreview(files, folder, properties) : [],
-    footnotes,
     markdownShortcuts,
     previews,
   ]

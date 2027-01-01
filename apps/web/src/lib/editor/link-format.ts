@@ -22,13 +22,13 @@ export type EmbedTarget = LinkTarget & {
   id: string
   url: string
   updatedAt?: string | null
-  local?: { available?: () => Promise<boolean>; load: () => Promise<Blob>; open: () => void }
+  local?: { revision: number; available?: () => Promise<boolean>; load: () => Promise<Blob>; open: () => void }
 }
 export type WikilinkTarget = EmbedTarget & { description: string }
 
 export function sameEmbed(a?: EmbedTarget, b?: EmbedTarget) {
   return a?.id === b?.id && a?.url === b?.url && a?.contentType === b?.contentType &&
-    (a?.kind === 'note' || a?.updatedAt === b?.updatedAt)
+    a?.local?.revision === b?.local?.revision && (a?.kind === 'note' || a?.updatedAt === b?.updatedAt)
 }
 
 export function formatInternalLink(

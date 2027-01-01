@@ -1,3 +1,4 @@
+import { wikilinksIn } from "./references";
 import { splitWikilink } from "@classy/contracts/link-target";
 import { openFilePreview, openNotePreview } from "@/lib/files/viewer";
 import {
@@ -318,28 +319,11 @@ function wikilinkBodyChanged(tr: Transaction, match: Match) {
 
 function getHoverMatch(view: EditorView, pos: number) {
   const line = view.state.doc.lineAt(pos);
-  const text = line.text;
-  let offset = 0;
-
-  while (offset < text.length) {
-    const openIndex = text.indexOf("[[", offset);
-    if (openIndex === -1) break;
-
-    const closeIndex = text.indexOf("]]", openIndex + 2);
-    const start = linkStart(text, openIndex);
-    const from = line.from + start;
-    const to = closeIndex === -1 ? line.to : line.from + closeIndex + 2;
-
-    if (pos >= from && pos <= to) {
-      const label = text
-        .slice(openIndex + 2, closeIndex === -1 ? text.length : closeIndex)
-        .trim();
-      return label ? { from, isEmbed: start < openIndex, label, to } : null;
+  for (const { start, end, label, embed } of wikilinksIn(view.state, line.from, line.to)) {
+    if (pos >= start && pos <= end && label.trim()) {
+      return { from: start, to: end, isEmbed: embed, label: label.trim() };
     }
-
-    offset = closeIndex === -1 ? text.length : closeIndex + 2;
   }
-
   return null;
 }
 
